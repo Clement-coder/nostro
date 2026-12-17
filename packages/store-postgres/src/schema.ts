@@ -127,6 +127,7 @@ const EVENT_TYPES = list([
   'expectation.partially_paid',
   'expectation.settled',
   'expectation.cancelled',
+  'allocation.reversed',
   'expectation.amended',
   'exception.opened',
   'exception.resolved',
@@ -828,6 +829,14 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
         EXECUTE format('ALTER TABLE ${s}.events DROP CONSTRAINT %I', c);
       END LOOP;
     END $do$;
+    ALTER TABLE ${s}.events ADD CONSTRAINT events_type_check CHECK (type IN (${EVENT_TYPES}));
+  `,
+  (s) => `
+    ALTER TABLE ${s}.allocations ADD COLUMN IF NOT EXISTS reversed_at timestamptz,
+      ADD COLUMN IF NOT EXISTS reversal_reason text;
+    ALTER TABLE ${s}.allocations DROP CONSTRAINT IF EXISTS allocations_unique;
+    CREATE UNIQUE INDEX IF NOT EXISTS allocations_unique ON ${s}.allocations (movement_id, expectation_id) WHERE reversed_at IS NULL;
+    ALTER TABLE ${s}.events DROP CONSTRAINT IF EXISTS events_type_check;
     ALTER TABLE ${s}.events ADD CONSTRAINT events_type_check CHECK (type IN (${EVENT_TYPES}));
   `,
 ]

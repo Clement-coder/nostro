@@ -151,6 +151,41 @@ describe('SqliteStore', () => {
     }
   })
 
+  it('retains existing allocations, positive amounts and unique live pairs across reversal migration', async () => {
+    const filename = freshFile()
+    const db = new Database(filename)
+    registerJournalFunctions(db)
+    for (const sql of MIGRATIONS.slice(0, -1)) db.exec(sql)
+    db.pragma('user_version = ' + (MIGRATIONS.length - 1))
+    db.exec(`
+      INSERT INTO movements (id, tenant_id, network, source, external_id, revision, account, direction, kind,
+        asset, decimals, amount, ledger, occurred_at, enrichment, disposition, created_at)
+      VALUES ('m', 't', 'testnet', 'horizon', 'e1', 1, 'G', 'credit', 'transfer', 'native', 7, '10', 1, 0, 'complete', 'allocated', 0);
+      INSERT INTO expectations (id, tenant_id, reference, account, direction, asset, decimals, amount, payers, status, metadata, created_at, updated_at)
+      VALUES ('e', 't', 'INV', 'G', 'credit', 'native', 7, '10', '[]', 'settled', '{}', 0, 0);
+      INSERT INTO allocations (id, tenant_id, movement_id, expectation_id, asset, decimals, amount, strategy, created_at)
+      VALUES ('original', 't', 'm', 'e', 'native', 7, '10', 'manual', 0);
+    `)
+    db.close()
+    const store = await freshStore(filename)
+    expect((await store.listAllocations({ tenantId: 't' }))[0]?.id).toBe('original')
+    await store.close()
+    const upgraded = new Database(filename)
+    registerJournalFunctions(upgraded)
+    try {
+      const insert = upgraded.prepare(`INSERT INTO allocations
+        (id, tenant_id, movement_id, expectation_id, asset, decimals, amount, strategy, created_at)
+        VALUES ('second', 't', 'm', 'e', 'native', 7, ?, 'manual', 1)`)
+      expect(() => insert.run('10')).toThrow(/UNIQUE/)
+      upgraded.exec("UPDATE allocations SET reversed_at = 1, reversal_reason = 'wrong' WHERE id = 'original'")
+      expect(() => insert.run('0')).toThrow(/CHECK/)
+      expect(() => insert.run('-1')).toThrow(/CHECK/)
+      expect(insert.run('10').changes).toBe(1)
+    } finally {
+      upgraded.close()
+    }
+  })
+
   it('migrates idempotently and records the schema version', async () => {
     const filename = freshFile()
     const store = new SqliteStore({ filename })

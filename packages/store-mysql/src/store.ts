@@ -93,6 +93,7 @@ import {
   eventCursorKey,
   amendExpectationRecord,
   checkAllocation,
+  allocationReversed, reversalInputs,
   checkCancel,
   checkCursorValue,
   checkDisposition,
@@ -327,11 +328,12 @@ class MysqlReader implements StoreReader {
     if (q.movementIds?.length === 0 || q.expectationIds?.length === 0) return []
     const w = new Where()
       .add((p) => `tenant_id = ${p}`, q.tenantId)
+      .add((p) => `id = ${p}`, q.id)
       .add((p) => `movement_id = ${p}`, q.movementId)
       .in((p) => `movement_id IN (${p})`, q.movementIds)
       .add((p) => `expectation_id = ${p}`, q.expectationId)
       .in((p) => `expectation_id IN (${p})`, q.expectationIds)
-    return (await this.run<AllocationRow>(`SELECT * FROM ${this.s}.allocations${w} ORDER BY seq`, w.params)).map(
+    return (await this.run<AllocationRow>(`SELECT * FROM ${this.s}.allocations${w}${q.includeReversed ? '' : ' AND reversed_at IS NULL'} ORDER BY seq`, w.params)).map(
       toAllocation,
     )
   }
@@ -1476,6 +1478,19 @@ class MysqlTx extends MysqlReader implements StoreTx {
     }
     await this.emit(expectationAmended(saved, e, reason))
     return saved
+  }
+
+  async reverseAllocation(tenantId: string, id: string, reason: string): Promise<Allocation> {
+    const { movement, allocation } = await reversalInputs(this, tenantId, id, reason)
+    const e = await this.lockExpectation(tenantId, allocation.expectationId)
+    const now = this.now()
+    await this.run(`UPDATE ${this.s}.allocations SET reversed_at = ?, reversal_reason = ? WHERE tenant_id = ? AND id = ? AND reversed_at IS NULL`, [now, reason, tenantId, id])
+    const remaining = await this.listAllocations({ tenantId, expectationId: e.id })
+    const status = remaining.length ? 'partially_paid' : 'open'
+    await this.run(`UPDATE ${this.s}.expectations SET status = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`, [status, now, tenantId, e.id])
+    const reversed = { ...allocation, reversedAt: now, reversalReason: reason }
+    await this.emit(allocationReversed(reversed, { ...e, status, updatedAt: now }, movement))
+    return reversed
   }
 
   async allocate(n: NewAllocation): Promise<Allocation> {

@@ -233,6 +233,8 @@ export interface ExpectationRow {
 }
 
 export interface AllocationRow {
+  reversed_at: Date | null
+  reversal_reason: string | null
   id: string
   tenant_id: string
   movement_id: string
@@ -345,6 +347,7 @@ export function toAllocation(r: AllocationRow): Allocation {
     movementId: r.movement_id,
     expectationId: r.expectation_id,
     amount: money(r.amount, r.asset, r.decimals),
+    ...(r.reversed_at == null ? {} : { reversedAt: r.reversed_at, reversalReason: r.reversal_reason as string }),
     strategy: r.strategy,
     score: r.score,
     decision: r.decision == null ? null : JSON.parse(r.decision) as DecisionSnapshot,

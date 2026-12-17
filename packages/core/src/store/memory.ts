@@ -83,6 +83,7 @@ import type {
 import {
   amendExpectationRecord,
   checkAllocation,
+  reversalInputs,
   checkCancel,
   checkCursorValue,
   checkDisposition,
@@ -111,7 +112,7 @@ import type {
   RewindQuery,
 } from './delivery.js'
 import { DELIVERY_ATTEMPT_LIMIT, DELIVERY_ATTEMPT_TTL_MS } from './delivery.js'
-import { exceptionChanged, expectationAmended, expectationChanged, expectationCreated, journalPosted, movementDecided, movementRecorded } from './events.js'
+import { allocationReversed, exceptionChanged, expectationAmended, expectationChanged, expectationCreated, journalPosted, movementDecided, movementRecorded } from './events.js'
 import { expectationReferenceKeys } from '../matching/reference.js'
 
 export interface MemoryStoreOptions {
@@ -386,6 +387,7 @@ abstract class MemoryReader implements StoreReader {
     const expectationIds = q.expectationIds === undefined ? null : new Set(q.expectationIds)
     const out: Allocation[] = []
     for (const a of this.snapshot().allocations.values()) {
+      if ((!q.includeReversed && a.reversedAt) || (q.id !== undefined && q.id !== a.id)) continue
       if (a.tenantId !== q.tenantId) continue
       if (q.movementId !== undefined && a.movementId !== q.movementId) continue
       if (movementIds !== null && !movementIds.has(a.movementId)) continue
@@ -731,7 +733,7 @@ class MemoryTx extends MemoryReader implements StoreTx {
   }
 
   private allocationsOf(field: 'movementId' | 'expectationId', id: string): Allocation[] {
-    return [...this.draft.allocations.values()].filter((a) => a[field] === id)
+    return [...this.draft.allocations.values()].filter((a) => !a.reversedAt && a[field] === id)
   }
 
   /** Append to the event log, in this transaction. */
@@ -1197,6 +1199,19 @@ class MemoryTx extends MemoryReader implements StoreTx {
     addReferenceKeys(this.draft, next)
     this.emit(expectationAmended(next, e, reason))
     return next
+  }
+
+  async reverseAllocation(tenantId: string, id: string, reason: string): Promise<Allocation> {
+    const { movement, allocation } = await reversalInputs(this, tenantId, id, reason)
+    const e = this.expectation(tenantId, allocation.expectationId)
+    const now = this.now()
+    const reversed = Object.freeze({ ...allocation, reversedAt: now, reversalReason: reason })
+    this.draft.allocations.set(id, reversed)
+    const status = this.allocationsOf('expectationId', e.id).length ? 'partially_paid' : 'open'
+    const updated: Expectation = Object.freeze({ ...e, status, updatedAt: now })
+    this.draft.expectations.set(e.id, updated)
+    this.emit(allocationReversed(reversed, updated, movement))
+    return reversed
   }
 
   async allocate(n: NewAllocation): Promise<Allocation> {

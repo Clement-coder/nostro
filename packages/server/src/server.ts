@@ -23,7 +23,7 @@ import {
   ValidationError,
   accountLedger,
   DEFAULT_STRATEGIES,
-  allocationJson,
+  allocationJson, reverseAllocation,
   balanceSheet,
   consumerStatusJson,
   decideException,
@@ -592,6 +592,21 @@ export function createServer(options: ServerOptions): FastifyInstance {
           }
           const hasIssue = results.some((result) => result.status === 'conflict' || result.status === 'invalid')
           return reply.code(hasIssue ? 207 : 200).send({ data: results })
+        },
+      )
+
+      v1.post<{ Params: { id: string }; Body: { reason: string } }>(
+        '/allocations/:id/reverse',
+        { schema: { params: idParams, body: cancelExpectationBody }, preValidation: async request => onlyStrings(request.body, '') },
+        async ({ tenantId, params, body }) => {
+          try {
+            return allocationJson(await reverseAllocation({ store, tenantId, allocationId: params.id, reason: body.reason }))
+          } catch (err) {
+            if (err instanceof NotFoundError) throw new HttpProblem(404, 'not_found', 'Allocation not found.')
+            if (err instanceof ValidationError) throw invalid(err.message)
+            if (err instanceof ConstraintError) throw new HttpProblem(409, 'expectation_conflict', err.message)
+            throw err
+          }
         },
       )
 

@@ -326,6 +326,14 @@ describe('the OpenAPI document', () => {
       }),
     )
 
+    const [allocation] = await store.listAllocations({ tenantId: 'acme', movementId: mov.id })
+    const reversal = await server.inject({
+      method: 'POST', url: '/v1/allocations/' + allocation!.id + '/reverse', headers,
+      payload: { reason: 'wrong invoice' },
+    })
+    expect(reversal.statusCode, reversal.body).toBe(200)
+    expect(reversal.json().reversalReason).toBe('wrong invoice')
+
     // Fetch all events via API
     const eventsRes = await server.inject({ method: 'GET', url: '/v1/events?limit=50', headers })
     expect(eventsRes.statusCode).toBe(200)
@@ -336,6 +344,7 @@ describe('the OpenAPI document', () => {
       'expectation.partially_paid': 'ExpectationPartiallyPaidEvent',
       'expectation.settled': 'ExpectationSettledEvent',
       'expectation.cancelled': 'ExpectationCancelledEvent',
+      'allocation.reversed': 'AllocationReversedEvent',
       'expectation.amended': 'ExpectationAmendedEvent',
       'exception.opened': 'ExceptionOpenedEvent',
       'exception.resolved': 'ExceptionResolvedEvent',

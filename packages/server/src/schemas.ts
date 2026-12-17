@@ -439,6 +439,11 @@ export const components = {
     createdAt: time,
     updatedAt: time,
   }),
+  ReversedAllocation: record({
+    id: str, movementId: str, expectationId: str, amount, asset: str, strategy: str,
+    score: nullable({ type: 'number' }), decision: nullable({}), createdAt: time,
+    reversedAt: time, reversalReason: str,
+  }),
   Allocation: record({
     id: str,
     movementId: str,
@@ -532,6 +537,10 @@ export const components = {
       allocation: { type: 'null' },
     }),
   }),
+  AllocationReversedEvent: record({
+    id: str, seq: int, type: { const: 'allocation.reversed' }, subjectId: str, createdAt: time,
+    data: record({ allocation: ref('ReversedAllocation'), expectation: ref('Expectation'), movement: ref('Movement') }),
+  }),
   ExpectationAmendedEvent: record({
     id: str,
     seq: int,
@@ -611,6 +620,7 @@ export const components = {
       ref('ExpectationPartiallyPaidEvent'),
       ref('ExpectationSettledEvent'),
       ref('ExpectationCancelledEvent'),
+      ref('AllocationReversedEvent'),
       ref('ExpectationAmendedEvent'),
       ref('ExceptionOpenedEvent'),
       ref('ExceptionResolvedEvent'),
@@ -626,6 +636,7 @@ export const components = {
         'expectation.partially_paid': '#/components/schemas/ExpectationPartiallyPaidEvent',
         'expectation.settled': '#/components/schemas/ExpectationSettledEvent',
         'expectation.cancelled': '#/components/schemas/ExpectationCancelledEvent',
+        'allocation.reversed': '#/components/schemas/AllocationReversedEvent',
         'expectation.amended': '#/components/schemas/ExpectationAmendedEvent',
         'exception.opened': '#/components/schemas/ExceptionOpenedEvent',
         'exception.resolved': '#/components/schemas/ExceptionResolvedEvent',
