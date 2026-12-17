@@ -81,6 +81,12 @@ against an issue someone else has claimed.
 Conventional Commits (`fix(matching): ...`). PRs state which invariants they touch, include fixtures
 for behaviour changes, and update docs. Sign off with DCO (`git commit -s`).
 
+Public API contracts are tracked in `contracts/` (TypeScript entrypoints, OpenAPI, webhook payload
+shapes, CLI commands/JSON envelope). Regenerate with `pnpm -r build && pnpm contracts:generate` and
+check with `pnpm contracts:check`. A PR that changes a contract report must include a `CHANGELOG.md`
+entry. Removals or narrowing of an existing public API/webhook/CLI contract must carry the
+`breaking` label and be called out in docs/CHANGELOG. See [`docs/api-contracts.md`](./docs/api-contracts.md).
+
 ## Releasing
 
 All seven published packages (`core`, `store-conformance`, `store-sqlite`, `store-postgres`,
@@ -89,9 +95,10 @@ All seven published packages (`core`, `store-conformance`, `store-sqlite`, `stor
 1. Set the version in each published `packages/*/package.json` (`nostro-testkit` is never published)
    and run `pnpm install` so the lockfile agrees.
 2. Give the release a date in `CHANGELOG.md`: `## 0.1.0 (2026-10-25)`.
-3. Run `pnpm build && node scripts/check-packages.mjs` locally. The build emits
-   `packages/store-conformance/dist`; the check packs all seven tarballs, installs them into an empty
-   project and uses them, including running the published conformance suites, as a user would.
+3. Run `pnpm build && pnpm contracts:check && node scripts/check-packages.mjs` locally. The build
+   emits `packages/store-conformance/dist`; contract check confirms committed public API reports;
+   the package check packs all seven tarballs, installs them into an empty project and uses them,
+   including running the published conformance suites, as a user would.
 4. Merge to `main`, then run **Actions → Release** with the version. It refuses unless the version
    matches every package and the changelog entry is dated. It runs the whole test suite and the
    package check, publishes to npm with provenance, then tags `v<version>` and creates the GitHub

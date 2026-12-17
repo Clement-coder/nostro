@@ -11,7 +11,9 @@
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint .",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "contracts:generate": "node scripts/check-api-contracts.mjs generate",
+    "contracts:check": "node scripts/check-api-contracts.mjs check"
   },
   "devDependencies": {
     "@nostro-labs/nostro": "workspace:*",
