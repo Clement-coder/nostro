@@ -38,7 +38,7 @@ export async function sweepExpectations(options: SweepExpectationsOptions): Prom
       scanned += 1
       try {
         const opened = await store.transaction(async (tx) => {
-          const current = await tx.getExpectation(tenantId, e.id)
+          const current = await tx.getExpectation(tenantId, e.id, true)
           if (current === null) return false
           if (current.status === 'settled' || current.status === 'cancelled') return false
           if (current.expiresAt === null || current.expiresAt.getTime() > asOf.getTime()) return false

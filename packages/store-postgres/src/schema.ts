@@ -838,6 +838,6 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
     DROP INDEX ${s}.exceptions_expiry_once;
     CREATE UNIQUE INDEX exceptions_expiry_once ON ${s}.exceptions (tenant_id, expectation_id)
       WHERE code = 'EXPECTATION_EXPIRED' AND status = 'open';
-    CREATE INDEX expectations_expiry ON ${s}.expectations (tenant_id, status, expires_at);
+    CREATE INDEX IF NOT EXISTS expectations_expiry ON ${s}.expectations (tenant_id, status, expires_at);
   `,
 ]

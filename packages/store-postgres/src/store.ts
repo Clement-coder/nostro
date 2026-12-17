@@ -840,7 +840,8 @@ class PgTx extends PgReader implements StoreTx {
     return movement
   }
 
-  override async getExpectation(tenantId: string, id: string): Promise<Expectation | null> {
+  override async getExpectation(tenantId: string, id: string, lock = false): Promise<Expectation | null> {
+    if (!lock) return super.getExpectation(tenantId, id)
     const [row] = await this.run<ExpectationRow>(
       `SELECT * FROM ${this.s}.expectations WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
       [tenantId, id],
@@ -849,7 +850,7 @@ class PgTx extends PgReader implements StoreTx {
   }
 
   private async lockExpectation(tenantId: string, id: string): Promise<Expectation> {
-    const e = await this.getExpectation(tenantId, id)
+    const e = await this.getExpectation(tenantId, id, true)
     if (!e) throw new NotFoundError('expectation', id)
     return e
   }
