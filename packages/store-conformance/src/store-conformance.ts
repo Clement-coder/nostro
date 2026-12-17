@@ -15,6 +15,7 @@ import type {
   NewException,
   NewInternalTransferLink,
   NewMovement,
+  MovementSource,
   NewSchedule,
   Store,
   StoreTx,
@@ -37,6 +38,7 @@ import {
   normalizeReference,
   postJournal,
   reconcile,
+  reingest,
   rewindConsumer,
   sweepExpectations,
 } from '@nostro-labs/nostro'
@@ -108,6 +110,31 @@ export function describeStoreConformance(
         tx.insertExpectation({ tenantId: T, reference, account: ACCOUNT, amount: usdc('10'), ...over }),
       )
     }
+
+    describe('reingest apply', () => {
+      it('does not add a second exception or movement when applied twice', async () => {
+        const incoming = movement({ externalId: 'reingest-different' })
+        const missing = movement({ externalId: 'reingest-missing', ledger: incoming.ledger })
+        const extra = movement({ externalId: 'reingest-extra', ledger: incoming.ledger })
+        await store.transaction((tx) => tx.insertMovements([{ ...incoming, amount: usdc('11') }, extra]))
+        const source: MovementSource = {
+          name: incoming.source,
+          network: incoming.network,
+          async historyWindow() { return { elderLedger: incoming.ledger, latestLedger: incoming.ledger } },
+          async pull() { return { movements: [incoming, missing], cursor: 'page-1', caughtUp: true } },
+        }
+        const options = { store, source, tenantId: T, account: ACCOUNT, from: incoming.ledger, to: incoming.ledger, apply: true }
+        await reingest(options)
+        expect((await store.listMovements({ tenantId: T })).find((m) => m.externalId === missing.externalId)?.disposition).toBe('pending')
+        const afterFirst = (await store.listMovements({ tenantId: T })).length
+        const exceptionsBeforeRepeat = await store.listExceptions({ tenantId: T, code: 'SOURCE_GAP_DETECTED' })
+        const eventsBeforeRepeat = await store.listEvents({ tenantId: T })
+        await reingest(options)
+        expect((await store.listMovements({ tenantId: T })).length).toBe(afterFirst)
+        expect(await store.listExceptions({ tenantId: T, code: 'SOURCE_GAP_DETECTED' })).toEqual(exceptionsBeforeRepeat)
+        expect(await store.listEvents({ tenantId: T })).toEqual(eventsBeforeRepeat)
+      })
+    })
 
     describe('movements', () => {
       it('records movements in ingest order with store-assigned identity', async () => {

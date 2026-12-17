@@ -160,6 +160,11 @@ export class HorizonEffectsSource implements MovementSource {
     return latestCursor(this.client, `/accounts/${account}/effects`)
   }
 
+  async historyWindow(): Promise<{ elderLedger: number; latestLedger: number }> {
+    const root = await this.client.root()
+    return { elderLedger: root.history_elder_ledger, latestLedger: root.history_latest_ledger }
+  }
+
   async pull({ tenantId, account, cursor, limit, includeSourceRecords }: HorizonPullRequest): Promise<HorizonEffectsPullResult> {
     const path = `/accounts/${account}/effects`
     const from = cursor ?? (this.start === 'latest' ? await this.latestCursor(account) : FROM_START)
@@ -297,6 +302,11 @@ export class HorizonFeesSource implements MovementSource {
   /** Include failed transactions when pinning the fee feed, just as a live pull does. */
   latestCursor(account: string): Promise<string> {
     return latestCursor(this.client, `/accounts/${account}/transactions`, { include_failed: true })
+  }
+
+  async historyWindow(): Promise<{ elderLedger: number; latestLedger: number }> {
+    const root = await this.client.root()
+    return { elderLedger: root.history_elder_ledger, latestLedger: root.history_latest_ledger }
   }
 
   async pull({ tenantId, account, cursor, limit, includeSourceRecords }: HorizonPullRequest): Promise<HorizonFeesPullResult> {

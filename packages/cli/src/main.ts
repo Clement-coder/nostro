@@ -31,6 +31,7 @@ import { post } from './commands/post.js'
 import { pruneEventsCommand } from './commands/prune-events.js'
 import { period } from './commands/period.js'
 import { reconcile } from './commands/reconcile.js'
+import { reingest } from './commands/reingest.js'
 import { replay } from './commands/replay.js'
 import { schedule } from './commands/schedule.js'
 import { report } from './commands/report.js'
@@ -46,6 +47,7 @@ export const COMMANDS: readonly Command[] = [
   migrate,
   keys,
   sync,
+  reingest,
   entity,
   open,
   expect,

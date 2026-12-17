@@ -32,5 +32,6 @@ accelerator and never the correctness path.
 - No in-memory queue between stages; a row's `disposition` column is the queue, so a crash mid-match
   loses nothing.
 - Stellar has no reorgs (SCP finality), but sources do issue corrections. `movement.revision` plus an
-  idempotent `reingest` command diffs a range and raises `SOURCE_GAP_DETECTED` rather than silently
-  overwriting.
+  idempotent `reingest` command compares a ledger range and raises `SOURCE_GAP_DETECTED` rather than
+  silently overwriting. Reingest never reads or advances the live cursor; it only inserts missing
+  rows when explicitly applied and never deletes extra rows.

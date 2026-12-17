@@ -12,6 +12,7 @@ npm install -g @nostro-labs/cli
 nostro migrate                                       # create ./nostro.db
 nostro migrate --db mysql://localhost/nostro         # or a MySQL 8 database named in the URL
 nostro sync --account G...                           # ingest every effect and fee Horizon keeps
+nostro reingest --account G... --from 50000000 --to 50001000 --json # compare or backfill a ledger range
 nostro expect INV-1042 --account G... --amount 25    # record what you are owed
 nostro reconcile                                     # decide every pending movement, and post it
 nostro exceptions                                    # what needs a person, and why
@@ -25,6 +26,7 @@ nostro export --output journal.csv                   # the journal, a row per li
 | `config` | Prints every resolved setting and its source (flag, environment, profile or default), in text or `--json`. |
 | `migrate` | Creates the database, or applies the migrations it is missing. The only command that changes the schema; every other one refuses a database that is not exactly at the version it expects. |
 | `sync` | Ingests effects and fees for each `--account`, until caught up (or one round with `--once`). |
+| `reingest` | Compares both Horizon feeds with stored movements over an inclusive ledger range; `--apply` backfills missing rows and opens exceptions for changed facts without moving the sync cursor. Dry runs are read-only; `--json` reports each outcome and unchecked range. |
 | `expect` | Records an expectation: a reference, an account, an amount, and optionally a muxed id, a memo, payers, due and expiry dates. Never rounds an amount. |
 | `import` | Records many expectations from a CSV or JSON Lines file, all or nothing, with `--dry-run` to check first. Re-running is safe. See [Importing expectations](#importing-expectations). |
 | `expectations` | Lists expectations with what has been allocated to each. |

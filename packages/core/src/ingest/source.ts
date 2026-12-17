@@ -52,5 +52,7 @@ export interface MovementSource {
   readonly name: string
   /** e.g. `testnet` or `public`. */
   readonly network: string
+  /** History retained by the source, when it can report an upstream window. */
+  historyWindow?(): Promise<{ readonly elderLedger: number; readonly latestLedger: number }>
   pull(request: PullRequest): Promise<PullResult>
 }

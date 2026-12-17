@@ -145,8 +145,9 @@ export interface InsertMovementsResult {
   readonly duplicates: readonly Movement[]
   /**
    * Re-deliveries that disagree with the recorded facts. The recorded row is
-   * left untouched; the caller decides whether this is a source correction
-   * (bump `revision` via reingest) or a `SOURCE_GAP_DETECTED` exception.
+   * left untouched; the caller decides whether to record a
+   * `SOURCE_GAP_DETECTED` exception. Reingest reports changed facts but does
+   * not rewrite movements or their journal entries.
    */
   readonly conflicts: readonly MovementConflict[]
 }

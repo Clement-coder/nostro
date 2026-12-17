@@ -1,5 +1,18 @@
 # Operations guide
 
+## Rechecking or backfilling a ledger range
+
+Use `nostro reingest --account G... --from <ledger> --to <ledger>` to compare both Horizon feeds
+over an inclusive range. The dry run is read-only; `--json` prints every `same`, `missing`,
+`different`, and `extra` outcome, plus ranges Horizon cannot check. Differences exit 1. Ledgers before
+Horizon's retained window or after its current latest ledger are marked not checked, and extras are
+reported only inside the retained window.
+
+Add `--apply` to insert missing movements as pending and open `SOURCE_GAP_DETECTED` exceptions for
+changed facts. Extra stored movements are kept. The command does not move the sync cursor, so it is
+safe to run alongside `nostro serve`. A stopped run reports its reading cursor and `nextFrom`; repeat
+with the reported `--from` ledger (overlap is safe because movements are deduplicated).
+
 ## Safe shutdown and restart
 
 `nostro serve` and `nostro sync` are safe to stop with `SIGTERM` or `SIGINT`.
