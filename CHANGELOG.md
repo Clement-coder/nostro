@@ -5,6 +5,7 @@ before 1.0, a minor version may change the API.
 
 ## Unreleased
 
+- **Security model and checks.** Rewrote `SECURITY.md` with supported versions and a per-component threat model (library/API/webhooks/CLI/container) with claim IDs linked to executable tests or static checks. Added `scripts/check-security-claims.mjs` (wired into CI) to verify claim links and static security invariants, plus targeted tests for core signing-surface absence and API key constant-time comparison. Updated `scripts/smoke-image.sh` to match the real container contract (`NOSTRO_API_KEYS`, port 8080, migrate/serve/health/401/clean stop).
 - **Library loops with `AbortSignal` support.** `syncUntilCaughtUp()`, `reconcileUntilDone()`,
   `postUntilDone()` and `deliverUntilDone()` are the bounded loops the CLI wrote around `sync()`,
   `reconcile()`, `postJournal()` and `deliverWebhooks()`, moved into `@nostro-labs/nostro` so a
