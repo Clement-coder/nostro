@@ -219,15 +219,18 @@ async function decideOne(
       await tx.setDisposition(tenantId, id, 'exception')
       return decision.code
     case 'allocate': {
-      await tx.allocate({
-        tenantId,
-        movementId: id,
-        expectationId: decision.expectationId,
-        amount: decision.amount,
-        strategy: decision.strategy,
-        score: decision.score,
-        decision: snapshot,
-      })
+      const allocations = decision.allocations ?? [{ expectationId: decision.expectationId, amount: decision.amount }]
+      for (const a of allocations) {
+        await tx.allocate({
+          tenantId,
+          movementId: id,
+          expectationId: a.expectationId,
+          amount: a.amount,
+          strategy: decision.strategy,
+          score: decision.score,
+          decision: snapshot,
+        })
+      }
       if (decision.residual === null) {
         await tx.setDisposition(tenantId, id, 'allocated')
         return 'allocated'
@@ -236,11 +239,11 @@ async function decideOne(
         tenantId,
         code: 'OVERPAYMENT',
         movementId: id,
-        expectationId: decision.expectationId,
+        expectationId: allocations[allocations.length - 1]?.expectationId ?? decision.expectationId,
         account: movement.account,
         amount: decision.residual,
         detail:
-          `Paid ${movement.amount.toString()}; ${decision.amount.toString()} settled the expectation, ` +
+          `Paid ${movement.amount.toString()}; allocated ${allocations.map((a) => a.amount.toString()).join(' + ')}; ` +
           `${decision.residual.toString()} is left over.`,
         evidence: decision.evidence,
       })
