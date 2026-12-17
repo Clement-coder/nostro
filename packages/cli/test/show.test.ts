@@ -3,11 +3,11 @@ import { FakeHorizon } from 'nostro-testkit'
 import { A, B, SERVE_KEY, migrated, nostro, startServe } from './helpers.js'
 
 /** Sync one payment from B to A with the given memo, after an expectation for it. */
-async function workspace(payments: { ledger: number; amount: string; memo?: string }[], expectation?: { reference: string; amount: string }) {
+async function workspace(payments: { ledger: number; amount: string; memo?: string }[], expectation?: { reference: string; amount: string }, keepSourceRecords = false) {
   const h = new FakeHorizon()
   for (const p of payments) h.payment(p.ledger, B, A, p.amount, p.memo === undefined ? {} : { memo: p.memo })
   const cwd = await migrated()
-  const synced = await nostro(cwd, ['sync', '--account', A], { fetch: h.fetch })
+  const synced = await nostro(cwd, ['sync', '--account', A, ...(keepSourceRecords ? ['--keep-source-records'] : [])], { fetch: h.fetch })
   if (synced.code !== 0) throw new Error(synced.stderr)
   if (expectation !== undefined) {
     const made = await nostro(cwd, ['expect', expectation.reference, '--account', A, '--amount', expectation.amount])
@@ -42,6 +42,20 @@ describe('nostro movements', () => {
 })
 
 describe('nostro show', () => {
+  it('prints retained Horizon records in JSON and readable output', async () => {
+    const cwd = await workspace([{ ledger: 10, amount: '25', memo: 'inv #1042' }], undefined, true)
+    const id = await firstMovementId(cwd)
+    const jsonResult = await nostro(cwd, ['show', id, '--source', '--json'])
+    expect(jsonResult.code).toBe(0)
+    expect(JSON.parse(jsonResult.stdout).sourceRecords).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'effect', digest: expect.stringMatching(/^[0-9a-f]{64}$/) }),
+      expect.objectContaining({ kind: 'operation', digest: expect.stringMatching(/^[0-9a-f]{64}$/) }),
+    ]))
+    const readable = await nostro(cwd, ['show', id, '--source'])
+    expect(readable.stdout).toContain('Source records:')
+    expect(readable.stdout).toContain('effect ')
+  })
+
   it('traces a movement to its allocation and journal', async () => {
     const cwd = await workspace([{ ledger: 10, amount: '25', memo: 'inv #1042' }], { reference: 'INV-1042', amount: '25' })
     const run = await nostro(cwd, ['show', await firstMovementId(cwd)])

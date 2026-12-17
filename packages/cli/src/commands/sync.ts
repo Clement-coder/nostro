@@ -18,14 +18,16 @@ Options:
 ${NETWORK_HELP}
 ${RATE_LIMIT_HELP}
   --once              Read at most one round of pages per account, then stop
+  --keep-source-records Store raw Horizon inputs with movements (about 320 MB per 100,000 movements)
 ${COMMON_HELP}`,
-  options: { ...COMMON, ...NETWORK, ...RATE_LIMIT, once: { type: 'boolean' } },
+  options: { ...COMMON, ...NETWORK, ...RATE_LIMIT, once: { type: 'boolean' }, 'keep-source-records': { type: 'boolean' } },
   async run(args, io) {
     positionals(args, 0)
     const tenantId = tenant(args, io)
     const net = network(args, io)
     const list = accounts(args, io)
     const once = flag(args, 'once')
+    const keepSourceRecords = flag(args, 'keep-source-records')
     const asJson = flag(args, 'json')
     const progress = io.stderr.isTTY === true && !asJson
 
@@ -37,6 +39,7 @@ ${COMMON_HELP}`,
         accounts: list,
         sources: movementSources(client, net),
         once,
+        sourceRecords: keepSourceRecords,
         ...(io.signal === undefined ? {} : { signal: io.signal }),
         onRound: async (source, streams) => {
           if (!progress) return

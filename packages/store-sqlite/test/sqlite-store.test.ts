@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterAll, describe, expect, it } from 'vitest'
-import type { StoreTx } from '@nostro-labs/nostro'
-import { Money, NATIVE, STORE_CONTRACT_VERSION, doctor } from '@nostro-labs/nostro'
+import type { MovementSource, StoreTx } from '@nostro-labs/nostro'
+import { Money, NATIVE, STORE_CONTRACT_VERSION, doctor, sync } from '@nostro-labs/nostro'
 import { describeStoreConformance, describeStoreProperties } from '@nostro-labs/store-conformance'
 import { SqliteStore, registerJournalFunctions } from '../src/index.js'
 import { MIGRATIONS } from '../src/schema.js'
@@ -31,6 +31,61 @@ describeStoreProperties(
   },
   { contractVersion: STORE_CONTRACT_VERSION, runs: 25, differential: true },
 )
+
+describe('sync with source-record retention off', () => {
+  it('writes the same rows to every table as the pre-feature batch transaction', async () => {
+    const now = () => new Date('2026-10-01T00:00:00.000Z')
+    const makeDeterministicStore = () => {
+      let id = 0
+      return new SqliteStore({ filename: freshFile(), now, ids: () => `00000000-0000-4000-8000-${String(++id).padStart(12, '0')}` })
+    }
+    const source: MovementSource = {
+      name: 'test-source',
+      network: 'testnet',
+      async pull({ tenantId, account }) {
+        return {
+          movements: [{ tenantId, network: 'testnet', source: 'test-source', externalId: 'effect-1', account,
+            direction: 'credit', kind: 'transfer', amount: Money.parse('1', NATIVE), ledger: 10,
+            occurredAt: new Date('2026-09-30T00:00:00.000Z') }],
+          cursor: 'cursor-1',
+          caughtUp: true,
+        }
+      },
+    }
+    const current = makeDeterministicStore()
+    const baseline = makeDeterministicStore()
+    await current.migrate()
+    await baseline.migrate()
+    const tenantId = 'table-snapshot'
+    const account = `G${'A'.repeat(55)}`
+    try {
+      await sync({ store: current, source, tenantId, accounts: [account] })
+
+      // Equivalent to the old sync write path: read the cursor, insert the
+      // batch, and advance the cursor in the same transaction.
+      const key = { tenantId, network: source.network, source: source.name, account }
+      const cursor = await baseline.getCursor(key)
+      const pulled = await source.pull({ tenantId, account, cursor, limit: 200 })
+      await baseline.transaction(async tx => {
+        expect(await tx.getCursor(key)).toBe(cursor)
+        await tx.insertMovements(pulled.movements)
+        if (pulled.cursor !== null && pulled.cursor !== cursor) await tx.setCursor(key, pulled.cursor)
+      })
+
+      const snapshot = (store: SqliteStore) => {
+        const db = (store as unknown as { writer: Database.Database }).writer
+        const tables = db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`).all() as { name: string }[]
+        return Object.fromEntries(tables.map(({ name }) => [name,
+          db.prepare(`SELECT * FROM "${name}"`).all().map(row => JSON.stringify(row)).sort(),
+        ]))
+      }
+      expect(snapshot(current)).toEqual(snapshot(baseline))
+    } finally {
+      await current.close()
+      await baseline.close()
+    }
+  })
+})
 
 /** A store file holding one movement and its initial journal entry. */
 async function journaled(): Promise<string> {

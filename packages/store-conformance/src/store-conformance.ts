@@ -109,6 +109,30 @@ export function describeStoreConformance(
       )
     }
 
+    describe('movement source records', () => {
+      it('stores, shares, versions and tenant-scopes evidence links', async () => {
+        const a = await record()
+        const b = await record()
+        const recordInput = { tenantId: T, network: 'testnet', kind: 'effect' as const, id: 'shared-effect', digest: 'a'.repeat(64),
+          json: { id: 'shared-effect', type: 'account_credited' }, firstSeenAt: new Date('2026-10-01T00:00:00Z') }
+        await store.transaction(async tx => tx.insertMovementSourceRecords([
+          { ...recordInput, movementId: a.id }, { ...recordInput, movementId: b.id },
+          { ...recordInput, digest: 'b'.repeat(64), json: { id: 'shared-effect', type: 'account_debited' }, movementId: b.id },
+        ]))
+        expect((await store.listMovementSourceRecords(T, a.id)).map(r => r.digest)).toEqual(['a'.repeat(64)])
+        expect((await store.listMovementSourceRecords(T, b.id)).map(r => r.digest)).toEqual(['a'.repeat(64), 'b'.repeat(64)])
+        expect(await store.listMovementSourceRecords(T2, a.id)).toEqual([])
+        const other = await record({ tenantId: T2 })
+        await store.transaction(tx => tx.insertMovementSourceRecords([{ ...recordInput, tenantId: T2, movementId: other.id }]))
+        expect((await store.listMovementSourceRecords(T2, other.id))).toHaveLength(1)
+        await expect(store.transaction(async tx => {
+          await tx.insertMovementSourceRecords([{ ...recordInput, digest: 'c'.repeat(64), movementId: a.id }])
+          throw new Error('rollback')
+        })).rejects.toThrow('rollback')
+        expect((await store.listMovementSourceRecords(T, a.id))).toHaveLength(1)
+      })
+    })
+
     describe('movements', () => {
       it('records movements in ingest order with store-assigned identity', async () => {
         const a = await record()

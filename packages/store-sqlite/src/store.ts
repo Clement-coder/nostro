@@ -83,6 +83,8 @@ import type {
   AssetId,
   MovementValuation,
   NewMovementValuation,
+  SourceRecord,
+  MovementSourceRecord,
   OpeningBalance,
   ValuationQuery,
 } from '@nostro-labs/nostro'
@@ -532,6 +534,14 @@ class SqliteReader implements StoreReader {
   async getMovement(tenantId: string, id: string): Promise<Movement | null> {
     const row = this.one('SELECT * FROM movements WHERE tenant_id = ? AND id = ?', [tenantId, id])
     return row === undefined ? null : toMovement(row)
+  }
+
+  async listMovementSourceRecords(tenantId: string, movementId: string): Promise<SourceRecord[]> {
+    return this.all(`SELECT sr.* FROM source_records sr JOIN movement_source_records msr ON msr.source_record_id=sr.id
+      JOIN movements m ON m.id=msr.movement_id WHERE m.tenant_id=? AND m.id=? ORDER BY sr.id`, [tenantId, movementId])
+      .map((r) => ({ tenantId: String(r.tenant_id), network: String(r.network), kind: r.kind as SourceRecord['kind'],
+        id: String(r.horizon_id), digest: String(r.digest), json: JSON.parse(String(r.json)) as Json,
+        firstSeenAt: new Date(Number(r.first_seen_at)) }))
   }
 
   async listMovements(q: MovementQuery): Promise<Movement[]> {
@@ -1214,6 +1224,19 @@ class SqliteTx extends SqliteReader implements StoreTx {
       ],
     )
     return record
+  }
+
+  async insertMovementSourceRecords(records: readonly MovementSourceRecord[]): Promise<void> {
+    for (const r of records) {
+      const movement = await this.getMovement(r.tenantId, r.movementId)
+      if (movement === null || movement.network !== r.network) throw new Error('source record movement is missing or outside its tenant/network')
+      this.exec(`INSERT INTO source_records (tenant_id,network,kind,horizon_id,digest,json,first_seen_at)
+        VALUES (?,?,?,?,?,?,?) ON CONFLICT (tenant_id,network,kind,horizon_id,digest) DO NOTHING`,
+      [r.tenantId,r.network,r.kind,r.id,r.digest,JSON.stringify(r.json),r.firstSeenAt.getTime()])
+      const row = this.one(`SELECT id FROM source_records WHERE tenant_id=? AND network=? AND kind=? AND horizon_id=? AND digest=?`,
+        [r.tenantId,r.network,r.kind,r.id,r.digest])!
+      this.exec(`INSERT INTO movement_source_records (movement_id,source_record_id) VALUES (?,?) ON CONFLICT DO NOTHING`, [r.movementId,row.id as number | bigint])
+    }
   }
 
   async insertMovements(batch: readonly NewMovement[]): Promise<InsertMovementsResult> {

@@ -141,6 +141,7 @@ Options:
   --concurrency <n>   Rounds that may run at once across all tenants (default 4, 1 to 64)
   --shutdown-timeout <s>   Seconds to wait for rounds in progress on Ctrl-C (default 30; 0 does not wait)
   --sse               Enable Horizon SSE streams to wake a tenant's sync round early (off by default; ADR 0005)
+  --keep-source-records Retain raw Horizon inputs (about 320 MB per 100,000 movements)
   --webhook-url <url> Deliver events here (env NOSTRO_WEBHOOK_URL); the secret comes only from
                       NOSTRO_WEBHOOK_SECRET
 ${NETWORK_HELP}
@@ -170,6 +171,7 @@ SSE accelerator (--sse):
     concurrency: { type: 'string' },
     'shutdown-timeout': { type: 'string' },
     sse: { type: 'boolean' },
+    'keep-source-records': { type: 'boolean' },
     'webhook-url': { type: 'string' },
   },
   async run(args, io) {
@@ -191,6 +193,7 @@ SSE accelerator (--sse):
     const concurrency = integer(args, 'concurrency', 4, 1, 64)
     const shutdownTimeout = integer(args, 'shutdown-timeout', 30, 0, 86_400)
     const useSse = flag(args, 'sse')
+    const keepSourceRecords = flag(args, 'keep-source-records')
     const plans = tenantPlans(args, io)
     const rate = rateLimit(args)
 
@@ -233,7 +236,7 @@ SSE accelerator (--sse):
         await write(io.stdout, 'No accounts to watch and no webhook: serving the API only.\n')
         await stopped(io.signal)
       } else {
-        await runTenants({ store, plans, interval, deliveryInterval, concurrency, shutdownTimeout, useSse, rate, roundManager, io })
+        await runTenants({ store, plans, interval, deliveryInterval, concurrency, shutdownTimeout, useSse, keepSourceRecords, rate, roundManager, io })
       }
       await app.close()
       await write(io.stdout, 'Stopped.\n')
@@ -254,6 +257,7 @@ interface RunOptions {
   readonly concurrency: number
   readonly shutdownTimeout: number
   readonly useSse: boolean
+  readonly keepSourceRecords: boolean
   readonly rate: HorizonRateLimit | undefined
   readonly roundManager: RoundManager
   readonly io: Io
@@ -326,7 +330,7 @@ async function runTenants(o: RunOptions): Promise<void> {
             if (plan.network === null) {
               await sweepExpectations({ store, tenantId: id })
             } else {
-              summary = await syncRound(store, plan, plan.network, sourcesFor(plan.network), io, activeRound?.account)
+              summary = await syncRound(store, plan, plan.network, sourcesFor(plan.network), io, activeRound?.account, o.keepSourceRecords)
             }
             o.roundManager.onRoundDone(id, summary)
             // New events are delivered now, not at the next delivery round.
@@ -387,11 +391,12 @@ async function syncRound(
   sources: readonly MovementSource[],
   io: Io,
   targetAccount?: string | null,
+  keepSourceRecords = false,
 ): Promise<RoundSummary> {
   const id = plan.id
   const watched = (await store.listWatchedAccounts(id)).map((w) => w.account)
   const accounts = targetAccount ? [targetAccount] : watched
-  const streams = accounts.length === 0 ? [] : await syncAll({ store, tenantId: id, accounts, sources: [...sources] })
+  const streams = accounts.length === 0 ? [] : await syncAll({ store, tenantId: id, accounts, sources: [...sources], sourceRecords: keepSourceRecords })
   if (streams.length > 0) await recordSync(store, id, net, streams)
   const totals = await reconcileAll(store, id, 100)
   const inserted = streams.reduce((n, s) => n + s.inserted, 0)

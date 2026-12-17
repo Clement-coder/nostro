@@ -72,6 +72,22 @@ describe('authentication', () => {
 })
 
 describe('movements', () => {
+  it('returns retained source records under the read scope and tenant boundary', async () => {
+    const store = new MemoryStore()
+    const h = new FakeHorizon()
+    h.payment(10, B, A, '25', { memo: 'INV-1042' })
+    await sync({ store, source: new HorizonEffectsSource({ client: h.client(), network: 'testnet' }), tenantId: 'acme', accounts: [A], sourceRecords: true })
+    const [movement] = await store.listMovements({ tenantId: 'acme' })
+    const app = server(store)
+    const response = await app.inject({ url: `/v1/movements/${movement!.id}/source-records`, headers: auth() })
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'effect', digest: expect.stringMatching(/^[0-9a-f]{64}$/) }),
+      expect.objectContaining({ kind: 'operation' }),
+    ]))
+    expect((await app.inject({ url: `/v1/movements/${movement!.id}/source-records`, headers: auth(OTHER_KEY) })).statusCode).toBe(404)
+  })
+
   it('pages in ingest order, and filters by disposition and account', async () => {
     const app = server(await seeded())
     const get = async (query: string) => (await app.inject({ url: `/v1/movements?${query}`, headers: auth() })).json()

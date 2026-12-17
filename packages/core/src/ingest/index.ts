@@ -1,4 +1,5 @@
 export * from './source.js'
+export * from './source-records.js'
 export * from './sync.js'
 export * from './scheduler.js'
 export * from './stream.js'

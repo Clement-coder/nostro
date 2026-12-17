@@ -15,6 +15,8 @@ export interface PullRequest {
   readonly cursor: string | null
   /** Upper bound on records read from the feed in this pull. */
   readonly limit: number
+  /** Ask an evidence-aware source to return the raw inputs it normalised. */
+  readonly includeSourceRecords?: boolean
 }
 
 /** Evidence that a feed starts after the point this pull needed to read from. */
@@ -45,6 +47,15 @@ export interface PullResult {
    * SOURCE_GAP_DETECTED exception for a person to resolve.
    */
   readonly gap?: SourceGap
+  /** Raw upstream inputs with the movement external ids they produced. */
+  readonly movementSourceRecords?: readonly PulledSourceRecord[]
+}
+
+export interface PulledSourceRecord {
+  readonly kind: 'effect' | 'operation' | 'transaction'
+  readonly id: string
+  readonly json: import('../model/index.js').Json
+  readonly movementExternalIds: readonly string[]
 }
 
 export interface MovementSource {

@@ -433,6 +433,14 @@ export function createServer(options: ServerOptions): FastifyInstance {
         return movementDetail({ store, tenantId, movement })
       })
 
+      v1.get<{ Params: { id: string } }>('/movements/:id/source-records', { schema: { params: idParams } }, async ({ tenantId, params }) => {
+        const movement = await store.getMovement(tenantId, params.id)
+        if (movement === null) throw new HttpProblem(404, 'not_found', `No movement ${params.id}.`)
+        return (await store.listMovementSourceRecords(tenantId, params.id)).map((r) => ({
+          network: r.network, kind: r.kind, id: r.id, digest: r.digest, json: r.json, firstSeenAt: r.firstSeenAt.toISOString(),
+        }))
+      })
+
       v1.get<{ Params: { id: string } }>('/movements/:id/explain', { schema: { params: idParams } }, async ({ tenantId, params }) =>
         explainMovement({ store, tenantId, movementId: params.id }),
       )

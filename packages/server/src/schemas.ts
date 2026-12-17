@@ -677,6 +677,15 @@ export const components = {
     refunds: { type: 'array', items: ref('RefundLink') },
     decision: nullable({ description: 'The recorded engine decision snapshot for this movement, or null.' }),
   }),
+  SourceRecord: record({
+    network: str,
+    kind: { enum: ['effect', 'operation', 'transaction'] },
+    id: str,
+    digest: str,
+    json: {},
+    firstSeenAt: time,
+  }),
+  SourceRecords: { type: 'array', items: ref('SourceRecord') },
   ExplainDecision: record({
     movementId: str,
     status: { enum: ['agree', 'disagree', 'unreplayable'] },

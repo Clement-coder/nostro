@@ -138,6 +138,18 @@ export interface MovementConflict {
   readonly incoming: NewMovement
 }
 
+export interface SourceRecord {
+  readonly tenantId: string
+  readonly network: string
+  readonly kind: 'effect' | 'operation' | 'transaction'
+  readonly id: string
+  readonly digest: string
+  readonly json: import('../model/index.js').Json
+  readonly firstSeenAt: Date
+}
+
+export interface MovementSourceRecord extends SourceRecord { readonly movementId: string }
+
 export interface InsertMovementsResult {
   /** Newly recorded movements, in ingest order. */
   readonly inserted: readonly Movement[]
@@ -236,6 +248,7 @@ export interface SyncStateRow {
 
 /** Read access. Every lookup is scoped by tenant; ids from another tenant read as absent. */
 export interface StoreReader extends JournalReader {
+  listMovementSourceRecords(tenantId: string, movementId: string): Promise<SourceRecord[]>
   getEntity(tenantId: string, id: string): Promise<Entity | null>
   listEntities(query: EntityQuery): Promise<Entity[]>
   getAccountEntity(tenantId: string, network: string, account: string): Promise<AccountEntity | null>
@@ -304,6 +317,7 @@ export interface StoreReader extends JournalReader {
  * default isolation level.
  */
 export interface StoreTx extends StoreReader, JournalTx {
+  insertMovementSourceRecords(records: readonly MovementSourceRecord[]): Promise<void>
   insertEntity(entity: NewEntity): Promise<Entity>
   assignAccountEntity(assignment: NewAccountEntity): Promise<AccountEntity>
   linkInternalTransfer(link: NewInternalTransferLink): Promise<InternalTransferLink>
@@ -522,6 +536,7 @@ export type ConstraintName =
   | 'journal_period_not_closed'
   | 'journal_cash_without_movement'
   | 'api_key_digest_unique'
+  | 'source_record_movement'
 
 export class StoreError extends Error {
   constructor(

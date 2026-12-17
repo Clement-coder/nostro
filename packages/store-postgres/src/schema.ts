@@ -67,6 +67,8 @@ export const TENANT_TABLES = [
   'entities',
   'account_entities',
   'internal_transfer_links',
+  'source_records',
+  'movement_source_records',
   'api_keys',
   'watched_accounts',
   'sync_state',
@@ -829,5 +831,19 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
       END LOOP;
     END $do$;
     ALTER TABLE ${s}.events ADD CONSTRAINT events_type_check CHECK (type IN (${EVENT_TYPES}));
+  `,
+  (s) => `
+    CREATE TABLE ${s}.source_records (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, tenant_id text NOT NULL, network text NOT NULL,
+      kind text NOT NULL CHECK (kind IN ('effect','operation','transaction')), horizon_id text NOT NULL,
+      digest text NOT NULL, json jsonb NOT NULL, first_seen_at timestamptz NOT NULL,
+      UNIQUE (tenant_id,network,kind,horizon_id,digest)
+    );
+    CREATE TABLE ${s}.movement_source_records (
+      tenant_id text NOT NULL, movement_id text NOT NULL REFERENCES ${s}.movements(id),
+      source_record_id bigint NOT NULL REFERENCES ${s}.source_records(id),
+      PRIMARY KEY (movement_id,source_record_id)
+    );
+    CREATE INDEX movement_source_records_tenant ON ${s}.movement_source_records(tenant_id,movement_id);
   `,
 ]

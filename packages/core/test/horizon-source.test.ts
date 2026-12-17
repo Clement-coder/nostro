@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { FakeHorizon, hash, toid } from 'nostro-testkit'
 import type { HorizonEffect, HorizonOperation } from '../src/index.js'
-import { HorizonEffectsSource, HorizonFeesSource, MemoryStore, sync } from '../src/index.js'
+import { HorizonEffectsSource, HorizonFeesSource, MemoryStore, normalizeEffects, sync } from '../src/index.js'
 
 const A = `G${'A'.repeat(55)}`
 const B = `G${'B'.repeat(55)}`
@@ -15,6 +15,20 @@ const pull = (source: HorizonEffectsSource | HorizonFeesSource, cursor: string |
   source.pull({ tenantId: T, account, cursor, limit })
 
 describe('Horizon records and cursor pins', () => {
+  it('replays retained effect and operation JSON through the normaliser', async () => {
+    const h = new FakeHorizon()
+    h.payment(10, B, A, '4.25')
+    const source = effects(h)
+    const expected = (await pull(source, null)).movements
+    const store = new MemoryStore()
+    await sync({ store, source, tenantId: T, accounts: [A], sourceRecords: true })
+    const movement = (await store.listMovements({ tenantId: T }))[0]!
+    const saved = await store.listMovementSourceRecords(T, movement.id)
+    const rawEffects = saved.filter((r) => r.kind === 'effect').map((r) => r.json as unknown as HorizonEffect)
+    const operations = new Map(saved.filter((r) => r.kind === 'operation').map((r) => [r.id, r.json as unknown as HorizonOperation]))
+    expect(normalizeEffects(rawEffects, operations, { tenantId: T, network: 'testnet', source: 'horizon', account: A })).toEqual(expected)
+  })
+
   it('pins the two feeds independently before new payments arrive', async () => {
     const h = new FakeHorizon()
     const effectSource = effects(h)

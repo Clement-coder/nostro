@@ -49,6 +49,7 @@ import type {
   ValuationQuery,
   OpeningBalance,
 } from '../model/index.js'
+import type { SourceRecord, MovementSourceRecord } from './store.js'
 import {
   assertValidNewJournalEntry,
   assertValidNewAccountEntity,
@@ -128,6 +129,8 @@ interface State {
   readonly internalTransferLinks: Map<string, InternalTransferLink>
   readonly accountOpenings: Map<string, AccountOpening>
   readonly movements: Map<string, Movement>
+  readonly sourceRecords: Map<string, SourceRecord>
+  readonly movementSourceRecords: Map<string, Set<string>>
   /** Dedupe key → movement id. */
   readonly movementKeys: Map<string, string>
   readonly expectations: Map<string, Expectation>
@@ -178,6 +181,8 @@ function emptyState(): State {
     internalTransferLinks: new Map(),
     accountOpenings: new Map(),
     movements: new Map(),
+    sourceRecords: new Map(),
+    movementSourceRecords: new Map(),
     movementKeys: new Map(),
     expectations: new Map(),
       schedules: new Map(),
@@ -215,6 +220,8 @@ function cloneState(s: State): State {
     internalTransferLinks: new Map(s.internalTransferLinks),
     accountOpenings: new Map(s.accountOpenings),
     movements: new Map(s.movements),
+    sourceRecords: new Map(s.sourceRecords),
+    movementSourceRecords: new Map([...s.movementSourceRecords].map(([k, v]) => [k, new Set(v)])),
     movementKeys: new Map(s.movementKeys),
     expectations: new Map(s.expectations),
     schedules: new Map(s.schedules),
@@ -295,6 +302,17 @@ abstract class MemoryReader implements StoreReader {
     this.check()
     const m = this.snapshot().movements.get(id)
     return m !== undefined && m.tenantId === tenantId ? m : null
+  }
+
+  async listMovementSourceRecords(tenantId: string, movementId: string): Promise<SourceRecord[]> {
+    this.check()
+    const movement = this.snapshot().movements.get(movementId)
+    if (movement === undefined || movement.tenantId !== tenantId) return []
+    const ids = this.snapshot().movementSourceRecords.get(movementId) ?? new Set<string>()
+    return [...ids].flatMap((id) => {
+      const row = this.snapshot().sourceRecords.get(id)
+      return row === undefined || row.tenantId !== tenantId ? [] : [row]
+    })
   }
 
   async listMovements(q: MovementQuery): Promise<Movement[]> {
@@ -823,6 +841,26 @@ class MemoryTx extends MemoryReader implements StoreTx {
     })
     this.draft.accountOpenings.set(k, record)
     return record
+  }
+
+  async insertMovementSourceRecords(records: readonly MovementSourceRecord[]): Promise<void> {
+    this.check()
+    for (const input of records) {
+      const movement = this.draft.movements.get(input.movementId)
+      if (movement === undefined || movement.tenantId !== input.tenantId || movement.network !== input.network) {
+        throw new ConstraintError('source_record_movement', 'source record movement is missing or outside its tenant/network')
+      }
+      const recordId = key(input.tenantId, input.network, input.kind, input.id, input.digest)
+      if (!this.draft.sourceRecords.has(recordId)) {
+        this.draft.sourceRecords.set(recordId, Object.freeze({
+          tenantId: input.tenantId, network: input.network, kind: input.kind, id: input.id,
+          digest: input.digest, json: input.json, firstSeenAt: copyDate(input.firstSeenAt),
+        }))
+      }
+      const links = this.draft.movementSourceRecords.get(input.movementId) ?? new Set<string>()
+      links.add(recordId)
+      this.draft.movementSourceRecords.set(input.movementId, links)
+    }
   }
 
   async insertMovements(batch: readonly NewMovement[]): Promise<InsertMovementsResult> {
