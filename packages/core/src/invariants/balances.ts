@@ -21,7 +21,7 @@ import { sync } from '../ingest/index.js'
 import type { AccountOpening, Movement } from '../model/index.js'
 import { signedAmount } from '../model/index.js'
 import type { AssetId } from '../money/index.js'
-import { Money, issuerOf } from '../money/index.js'
+import { Money, issuerOf, isPoolAsset } from '../money/index.js'
 import type { Store } from '../store/index.js'
 
 export interface BalanceLine {
@@ -87,7 +87,8 @@ export interface BalanceCheck {
    * `supply_match`: the issuer's signed movements net to minus the outstanding supply.
    * `supply_mismatch`: they do not.
    */
-  readonly status: 'match' | 'mismatch' | 'issuer' | 'supply_match' | 'supply_mismatch'
+  readonly status: 'match' | 'mismatch' | 'issuer' | 'supply_match' | 'supply_mismatch' | 'not_attested'
+  readonly reason?: string
 }
 
 /**
@@ -115,12 +116,16 @@ export function compareBalances(
   }
 
   const checks: BalanceCheck[] = []
+  const movementAssets = new Set(movements.filter(m => m.account === account).map(m => m.amount.asset))
+  const openingAssets = new Set(opening?.balances.map(b => b.amount.asset) ?? [])
   for (const line of snapshot.balances) {
     const asset = line.amount.asset
     const sum = recorded.get(asset) ?? Money.zero(asset, line.amount.decimals)
     recorded.delete(asset)
-    const status = sum.equals(line.amount) ? 'match' : 'mismatch'
-    checks.push({ account, asset, chain: line.amount, recorded: sum, ledger: line.lastModifiedLedger, outstanding: null, status })
+    const legacyPool = isPoolAsset(asset) && !movementAssets.has(asset) && !openingAssets.has(asset) &&
+      !movements.some(m => m.account === account && m.ledger >= line.lastModifiedLedger)
+    const status = legacyPool ? 'not_attested' : sum.equals(line.amount) ? 'match' : 'mismatch'
+    checks.push({ account, asset, chain: line.amount, recorded: sum, ledger: line.lastModifiedLedger, outstanding: null, status, ...(legacyPool ? {reason: 'Pool shares were already held before share movements were recorded.'} : {}) })
   }
   for (const [asset, sum] of recorded) {
     const status = issuerOf(asset) === account ? 'issuer' : sum.isZero() ? 'match' : 'mismatch'

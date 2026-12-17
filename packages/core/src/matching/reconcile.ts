@@ -35,6 +35,7 @@ import { decide } from './engine.js'
 import { snapshotDecision } from './decisions.js'
 import type { Candidate } from './types.js'
 import { normalizeReference } from './reference.js'
+import { isPoolAsset } from '../money/index.js'
 
 export interface ReconcileOptions extends DecideOptions, PostOptions {
   readonly store: Store
@@ -159,9 +160,21 @@ async function reconcileOne(
   tenantId: string,
   id: string,
   options: ReconcileOptions,
-): Promise<{ outcome: Outcome; posted: number }> {
+): Promise<{ outcome: Outcome; posted: number; groupedIds?: readonly string[] }> {
   const movement = await tx.getMovement(tenantId, id)
   if (movement === null || movement.disposition !== 'pending') return { outcome: 'skipped', posted: 0 }
+  if (movement.operationId !== null) {
+    const operation = (await tx.listMovements({ tenantId, account: movement.account })).filter(m => m.operationId === movement.operationId && m.network === movement.network)
+    if (operation.some(m => isPoolAsset(m.amount.asset))) {
+      let posted = 0
+      const pendingMembers = operation.filter(member => member.disposition === 'pending')
+      for (const member of pendingMembers) {
+        await tx.setDisposition(tenantId, member.id, 'ignored', 'liquidity pool')
+        if (await postMovement(tx, tenantId, member.id, options)) posted++
+      }
+      return { outcome: 'ignored', posted, groupedIds: pendingMembers.map(m => m.id) }
+    }
+  }
   const internal = await recogniseInternalTransfer(tx, movement, options)
   if (internal !== null) return { outcome: 'ignored', posted: internal }
 
@@ -257,11 +270,17 @@ export async function reconcile(options: ReconcileOptions): Promise<ReconcileRep
   let journalEntries = 0
   const exceptions: Partial<Record<ExceptionCode, number>> = {}
   const errors: { movementId: string; error: Error }[] = []
+  const handledByGroup = new Set<string>()
 
   for (const { id } of pending) {
+    if (handledByGroup.has(id)) continue
     try {
-      const { outcome, posted } = await store.transaction((tx) => reconcileOne(tx, tenantId, id, options))
+      const { outcome, posted, groupedIds } = await store.transaction((tx) => reconcileOne(tx, tenantId, id, options))
       journalEntries += posted
+      if (groupedIds !== undefined) {
+        groupedIds.forEach(memberId => handledByGroup.add(memberId))
+        counts.ignored += groupedIds.length - 1
+      }
       if (outcome in counts) counts[outcome as keyof typeof counts] += 1
       else exceptions[outcome as ExceptionCode] = (exceptions[outcome as ExceptionCode] ?? 0) + 1
     } catch (err) {

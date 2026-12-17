@@ -47,6 +47,7 @@ const VALUE_EFFECTS = new Set([
   'liquidity_pool_trade',
   'liquidity_pool_deposited',
   'liquidity_pool_withdrew',
+  'liquidity_pool_revoked',
 ])
 
 const isNotFound = (err: unknown): boolean => err instanceof HorizonError && err.status === 404

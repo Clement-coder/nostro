@@ -193,7 +193,7 @@ interface ScheduleBody { referencePattern:string; account:string; amount:string;
 function toNewSchedule(tenantId: string, b: ScheduleBody): NewSchedule {
   let asset: AssetId
   try { asset = b.asset === undefined || b.asset === 'native' ? NATIVE : parseAsset(b.asset) } catch (err) {
-    if (err instanceof InvalidAssetError) throw invalid(`asset must be "native" or CODE:ISSUER: ${err.message}`)
+    if (err instanceof InvalidAssetError) throw invalid(`asset must be "native", CODE:ISSUER, contract:C..., or pool:<64 lowercase hex>: ${err.message}`)
     throw err
   }
   let amount: Money
@@ -221,7 +221,7 @@ function toNewExpectation(tenantId: string, b: ExpectationBody): NewExpectation 
   try {
     asset = b.asset === undefined || b.asset === 'native' ? NATIVE : parseAsset(b.asset)
   } catch (err) {
-    if (err instanceof InvalidAssetError) throw invalid(`asset must be "native" or CODE:ISSUER: ${err.message}`)
+    if (err instanceof InvalidAssetError) throw invalid(`asset must be "native", CODE:ISSUER, contract:C..., or pool:<64 lowercase hex>: ${err.message}`)
     throw err
   }
   let amount: Money

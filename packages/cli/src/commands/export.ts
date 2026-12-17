@@ -83,13 +83,13 @@ Options:
   --to <date>         Strictly before this, using the same field as --from
   --include-memo      Add the memo_value column to movements (default: omitted)
   --account <G...>    Journal only: wallet account to export; required with --format ofx
-  --asset <id>        Full asset id (CODE:ISSUER, or native); required with ofx
+  --asset <id>        Full asset id (native, CODE:ISSUER, contract:C..., or pool:<64 lowercase hex>); required with ofx
   --currency <code>   ISO 4217 code for the OFX CURDEF; required unless the asset code is one
   --entity <id>       Only lines belonging to this entity
   --output <file>     Write to this file; it must not exist, unless --force
   --force             Overwrite --output if it exists
   --account-map <file> JSON map from nostro account codes to QuickBooks names or Xero codes
-  --commodity-map <file> JSON map from full asset ids (CODE:ISSUER) to Beancount commodities
+  --commodity-map <file> JSON map from full asset ids to Beancount commodities
   --tax-rate <name>   Xero tax rate already configured in the organisation (default "No Tax")
   --db <path|url>     SQLite file, or a postgres:// URL (env NOSTRO_DB; default ./nostro.db)
   --tenant <id>       Whose records to use (env NOSTRO_TENANT; default "default")

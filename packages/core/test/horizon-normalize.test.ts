@@ -236,9 +236,21 @@ describe('normalizeEffects: accounts, balances and contracts', () => {
     expect(forAccount(deposit, deposit.operation.source_account).map((m) => [m.direction, m.amount.toString()])).toEqual([
       ['debit', '18.0312298'],
       ['debit', '448.5350624'],
+      ['credit', '89.8913444'],
     ])
     const withdraw = load('liquidity-pool-withdraw')
-    expect(forAccount(withdraw, withdraw.operation.source_account).map((m) => m.direction)).toEqual(['credit', 'credit'])
+    expect(forAccount(withdraw, withdraw.operation.source_account).map((m) => m.direction)).toEqual(['credit', 'credit', 'debit'])
+    expect(forAccount(deposit, deposit.operation.source_account).at(-1)).toMatchObject({ externalId: `${deposit.effects[0]!.id}:shares`, direction: 'credit', amount: { asset: `pool:${deposit.effects[0]!.liquidity_pool!.id}`, raw: 898_913_444n } })
+    expect(forAccount(withdraw, withdraw.operation.source_account).at(-1)).toMatchObject({ direction: 'debit', amount: { asset: `pool:${withdraw.effects[0]!.liquidity_pool!.id}`, raw: 898_913_444n } })
+  })
+
+  it('debits revoked pool shares', () => {
+    const f = load('liquidity-pool-deposit')
+    const base = f.effects[0]!
+    const revoked: HorizonEffect = { ...base, id: `${base.id}-revoked`, type: 'liquidity_pool_revoked', shares_revoked: '2.0000000' }
+    expect(normalizeEffects([revoked], ops(f), ctx(base.account))).toMatchObject([
+      { externalId: `${revoked.id}:shares`, direction: 'debit', amount: { asset: `pool:${base.liquidity_pool!.id}`, raw: 20_000_000n } },
+    ])
   })
 
   it('credits a SAC transfer to a G account, naming the contract it came from', () => {

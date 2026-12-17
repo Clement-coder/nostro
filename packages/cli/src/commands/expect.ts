@@ -24,7 +24,7 @@ function assetOf(raw: string): AssetId {
   try {
     return parseAsset(raw)
   } catch {
-    throw new UsageError(`--asset must be native (or XLM) or CODE:ISSUER, not ${JSON.stringify(raw)}.`)
+    throw new UsageError(`--asset must be native (or XLM), CODE:ISSUER, contract:C..., or pool:<64 lowercase hex>, not ${JSON.stringify(raw)}.`)
   }
 }
 
@@ -121,7 +121,7 @@ normalised, settles it. A muxed id or a memo id is matched exactly and is the st
 Options:
   --account <G...>    The account the money arrives at (or leaves from, with --debit)
   --amount <amount>   The amount, e.g. 25 or 25.5000000; never rounded
-  --asset <asset>     native (or XLM, the default) or CODE:ISSUER
+  --asset <asset>     native, CODE:ISSUER, contract:C..., or pool:<64 lowercase hex>
   --debit             Money you will pay out, rather than money you are owed
   --muxed-id <n>      The muxed (M...) id you gave the payer for this
   --issue-muxed-id    Issue the next free muxed id for this account

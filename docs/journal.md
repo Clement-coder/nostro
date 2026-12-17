@@ -92,8 +92,8 @@ movements:
 nostro open --account G... --network public --note 'Books opened at ledger 123'
 ```
 
-The command reads every Horizon balance line, requires native XLM to be present, and refuses an
-account holding liquidity pool shares rather than dropping them. It stores the opening balances,
+The command reads every Horizon balance line, requires native XLM to be present, and includes
+liquidity pool shares as seven-decimal `pool:<id>` assets. It stores the opening balances,
 posts one `opening` entry (Dr cash, Cr `equity:opening-balances` for each asset), and seeds both
 Horizon cursors after the snapshot ledger. The next `nostro sync` therefore sees only later ledger
 activity. An account that already has movements, or a second opening for the same account, is

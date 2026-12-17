@@ -13,6 +13,7 @@ import {
   attestBalances,
   compareBalances,
   doctor,
+  poolAsset,
 } from '../src/index.js'
 
 const T = 'acme'
@@ -99,6 +100,18 @@ describe('compareBalances', () => {
   it('reports a mismatch when something is missing', () => {
     const checks = compareBalances(snapshot([{ amount: xlm('15'), lastModifiedLedger: 20 }]), recorded(fact(10, xlm('10'))))
     expect(statuses(checks)).toEqual([[NATIVE, 'mismatch', '15.0000000', '10.0000000', 20]])
+  })
+
+  it('does not call a pre-existing pool holding a mismatch without recorded share history', () => {
+    const shares = Money.parse('3.0000000', poolAsset('a'.repeat(64)))
+    const checks = compareBalances(snapshot([{ amount: shares, lastModifiedLedger: 20 }]), [])
+    expect(checks[0]).toMatchObject({ status: 'not_attested', reason: expect.stringContaining('already held') })
+  })
+
+  it('reports a missing pool share movement when the account has activity at that balance ledger', () => {
+    const shares = Money.parse('3.0000000', poolAsset('a'.repeat(64)))
+    const checks = compareBalances(snapshot([{ amount: shares, lastModifiedLedger: 20 }]), recorded(fact(20, xlm('2'))))
+    expect(checks[0]?.status).toBe('mismatch')
   })
 
   it('pins each asset at its own ledger', () => {
@@ -254,6 +267,32 @@ describe('attestBalances', () => {
 })
 
 describe('doctor with attest', () => {
+  it('reports a missing pool share balance movement as an I2 mismatch', async () => {
+    const pool = poolAsset('a'.repeat(64))
+    const report = await doctor({
+      store: new MemoryStore(),
+      tenantId: T,
+      attest: {
+        balances: balancesOf([{ amount: Money.parse('3', pool), lastModifiedLedger: 20 }]),
+        sources: [new LaggingSource([fact(20, xlm('2'))])],
+        accounts: [A],
+        attempts: 1,
+      },
+    })
+    expect(report.findings).toContainEqual(expect.objectContaining({ invariant: 'I2', code: 'balance_mismatch', asset: pool }))
+  })
+
+  it('keeps pre-existing pool shares as a not-attested report without failing doctor', async () => {
+    const pool = poolAsset('a'.repeat(64))
+    const report = await doctor({
+      store: new MemoryStore(),
+      tenantId: T,
+      attest: { balances: balancesOf([{ amount: Money.parse('3', pool), lastModifiedLedger: 20 }]), sources: [], accounts: [A] },
+    })
+    expect(report.ok).toBe(true)
+    expect(report.balances?.[0]).toMatchObject({ status: 'not_attested', reason: expect.any(String) })
+  })
+
   it('reports a balance mismatch as an I2 error, and the movements it caught up', async () => {
     const store = new MemoryStore()
     const source = new LaggingSource([fact(10, xlm('10'))])
@@ -295,7 +334,7 @@ describe('HorizonBalanceSource', () => {
         asset_issuer: ISSUER,
         last_modified_ledger: 2017678,
       },
-      { balance: '3.0000000', asset_type: 'liquidity_pool_shares', last_modified_ledger: 2017000 },
+      { balance: '3.0000000', asset_type: 'liquidity_pool_shares', liquidity_pool_id: 'a'.repeat(64), last_modified_ledger: 2017000 },
       { balance: '9936.9163730', asset_type: 'native' },
     ],
   }
@@ -312,7 +351,7 @@ describe('HorizonBalanceSource', () => {
     return { source, urls }
   }
 
-  it('reads each balance with the ledger it last changed in, skipping pool shares', async () => {
+  it('reads each balance with the ledger it last changed in, including pool shares', async () => {
     const { source, urls } = serve(200, account, { 'latest-ledger': '5190244' })
     const snapshot = await source.snapshot(A)
     expect(urls).toEqual([`https://horizon.test/accounts/${A}`])
@@ -320,6 +359,7 @@ describe('HorizonBalanceSource', () => {
     expect(snapshot.ledger).toBe(5190244)
     expect(snapshot.balances.map((b) => [b.amount.asset, b.amount.raw, b.lastModifiedLedger])).toEqual([
       [USDC, 193490000n, 2017678],
+      [`pool:${'a'.repeat(64)}`, 30_000_000n, 2017000],
       [NATIVE, 99369163730n, 5190231],
     ])
   })
