@@ -110,6 +110,7 @@ import {
   amendExpectationRecord,
   checkAllocation,
   checkCancel,
+  closeExpiry,
   checkCursorValue,
   checkDisposition,
   checkJournalEntry,
@@ -593,6 +594,7 @@ w.add('tenant_id = ?', query.tenantId)
       .add('asset = ?', q.asset)
       .add('direction = ?', q.direction)
       .in('status', q.status)
+      .add('expires_at <= ?', q.expiresBefore?.getTime())
       .add('muxed_id = ?', q.muxedId === undefined ? undefined : q.muxedId.toString())
       .add('seq > ?', q.afterSeq)
     return this.all(`SELECT * FROM expectations${w} ORDER BY seq${w.limit(q.limit)}`, w.params).map(toExpectation)
@@ -1421,6 +1423,7 @@ class SqliteTx extends SqliteReader implements StoreTx {
       )!,
     )
     this.emit(expectationChanged(next, null))
+    await closeExpiry(this, e, next.status)
     return next
   }
 
@@ -1463,6 +1466,7 @@ class SqliteTx extends SqliteReader implements StoreTx {
     )
     for (const values of referenceIndexRows(saved.id, saved.tenantId, saved.reference, saved.memo)) index.run(...values)
     this.emit(expectationAmended(saved, e, reason))
+    await closeExpiry(this, e, saved.status, saved.expiresAt)
     return saved
   }
 
@@ -1501,6 +1505,7 @@ class SqliteTx extends SqliteReader implements StoreTx {
     const updated = this.one('UPDATE expectations SET status = ?, updated_at = ? WHERE id = ? RETURNING *', [status, now, e.id])!
     const allocation = toAllocation(row)
     if (status !== e.status) this.emit(expectationChanged(toExpectation(updated), allocation))
+    await closeExpiry(this, e, status)
     return allocation
   }
 

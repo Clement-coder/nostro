@@ -108,6 +108,7 @@ import {
   amendExpectationRecord,
   checkAllocation,
   checkCancel,
+  closeExpiry,
   checkCursorValue,
   checkDisposition,
   checkJournalEntry,
@@ -358,6 +359,7 @@ class PgReader implements StoreReader {
       .add((p) => `asset = ${p}`, q.asset)
       .add((p) => `direction = ${p}`, q.direction)
       .add((p) => `status = ANY(${p})`, q.status === undefined ? undefined : [...q.status])
+      .add((p) => `expires_at <= ${p}`, q.expiresBefore)
       .add((p) => `muxed_id = ${p}`, q.muxedId === undefined ? undefined : q.muxedId.toString())
       .add((p) => `seq > ${p}`, q.afterSeq)
     const sql = `SELECT * FROM ${this.s}.expectations${w} ORDER BY seq${w.limit(q.limit)}`
@@ -838,13 +840,18 @@ class PgTx extends PgReader implements StoreTx {
     return movement
   }
 
-  private async lockExpectation(tenantId: string, id: string): Promise<Expectation> {
+  override async getExpectation(tenantId: string, id: string): Promise<Expectation | null> {
     const [row] = await this.run<ExpectationRow>(
       `SELECT * FROM ${this.s}.expectations WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
       [tenantId, id],
     )
-    if (row === undefined) throw new NotFoundError('expectation', id)
-    return toExpectation(row)
+    return row === undefined ? null : toExpectation(row)
+  }
+
+  private async lockExpectation(tenantId: string, id: string): Promise<Expectation> {
+    const e = await this.getExpectation(tenantId, id)
+    if (!e) throw new NotFoundError('expectation', id)
+    return e
   }
 
   /** A locking read: the movement is held until the transaction ends. */
@@ -1457,6 +1464,7 @@ class PgTx extends PgReader implements StoreTx {
     )
     const next = toExpectation(row!)
     await this.emit(expectationChanged(next, null))
+    await closeExpiry(this, e, next.status)
     return next
   }
 
@@ -1504,6 +1512,7 @@ class PgTx extends PgReader implements StoreTx {
       )
     }
     await this.emit(expectationAmended(saved, e, reason))
+    await closeExpiry(this, e, saved.status, saved.expiresAt)
     return saved
   }
 
@@ -1546,6 +1555,7 @@ class PgTx extends PgReader implements StoreTx {
     )
     const allocation = toAllocation(row!)
     if (status !== e.status) await this.emit(expectationChanged(toExpectation(updated!), allocation))
+    await closeExpiry(this, e, status)
     return allocation
   }
 

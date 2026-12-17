@@ -96,6 +96,8 @@ export interface AccountOpeningQuery {
 }
 
 export interface ExpectationQuery {
+  /** Inclusive upper bound. Excludes expectations without an expiry. */
+  readonly expiresBefore?: Date
   readonly tenantId: string
   /** Restrict to these ids; an empty list matches no expectations. */
   readonly ids?: readonly string[]

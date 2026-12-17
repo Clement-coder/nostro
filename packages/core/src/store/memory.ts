@@ -84,6 +84,7 @@ import {
   amendExpectationRecord,
   checkAllocation,
   checkCancel,
+  closeExpiry,
   checkCursorValue,
   checkDisposition,
   checkJournalEntry,
@@ -371,6 +372,7 @@ abstract class MemoryReader implements StoreReader {
       if (q.asset !== undefined && e.amount.asset !== q.asset) continue
       if (q.direction !== undefined && e.direction !== q.direction) continue
       if (q.status !== undefined && !q.status.includes(e.status)) continue
+      if (q.expiresBefore && (!e.expiresAt || e.expiresAt > q.expiresBefore)) continue
       if (q.muxedId !== undefined && e.muxedId !== q.muxedId) continue
       if (q.afterSeq !== undefined && e.seq <= q.afterSeq) continue
       out.push(e)
@@ -1175,6 +1177,7 @@ class MemoryTx extends MemoryReader implements StoreTx {
     })
     this.draft.expectations.set(id, next)
     this.emit(expectationChanged(next, null))
+    await closeExpiry(this, e, next.status)
     return next
   }
 
@@ -1196,6 +1199,7 @@ class MemoryTx extends MemoryReader implements StoreTx {
     removeReferenceKeys(this.draft, e)
     addReferenceKeys(this.draft, next)
     this.emit(expectationAmended(next, e, reason))
+    await closeExpiry(this, e, next.status, next.expiresAt)
     return next
   }
 
@@ -1230,6 +1234,7 @@ class MemoryTx extends MemoryReader implements StoreTx {
     const updated: Expectation = Object.freeze({ ...e, status, updatedAt: now })
     this.draft.expectations.set(e.id, updated)
     if (status !== e.status) this.emit(expectationChanged(updated, allocation))
+    await closeExpiry(this, e, status)
     return allocation
   }
 

@@ -863,4 +863,14 @@ PRIMARY KEY (tenant_id, destination)
        SET seq = max(seq, (SELECT coalesce(max(pruned_through), 0) FROM event_prune_state))
      WHERE name = 'events';
   `,
+  `
+    UPDATE exceptions SET evidence = json_set(evidence, '$.expiresAt',
+      (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', expires_at / 1000.0, 'unixepoch')
+       FROM expectations WHERE id = exceptions.expectation_id AND tenant_id = exceptions.tenant_id))
+      WHERE code = 'EXPECTATION_EXPIRED';
+    DROP INDEX exceptions_expiry_once;
+    CREATE UNIQUE INDEX exceptions_expiry_once ON exceptions (tenant_id, expectation_id)
+      WHERE code = 'EXPECTATION_EXPIRED' AND status = 'open';
+    CREATE INDEX expectations_expiry ON expectations (tenant_id, status, expires_at);
+  `,
 ]

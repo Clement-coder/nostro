@@ -195,12 +195,13 @@ allocation.
 ### Expiry sweep
 
 `EXPECTATION_EXPIRED` is an expectation-level exception, not a movement disposition.
-`sweepExpectations({ store, tenantId, asOf?, limit? })` pages through open and part-paid expectations
-(500 at a time by default) and opens one exception for each whose `expiresAt` is on or before `asOf`
-(default now). The exception carries the expectation id, account, current amount, a detail with the
-reference and expiry, and evidence `{ asOf, status }`. The sweep is idempotent: an expectation with
-any earlier `EXPECTATION_EXPIRED` exception, open, resolved or dismissed, is left alone. It does not
-settle, cancel or otherwise change the expectation. The sweep treats expiry as inclusive; matching's
+`sweepExpectations({ store, tenantId, asOf?, limit? })` uses the indexed `expiresBefore` filter
+to page through open or partially paid invoices expiring by the cutoff (default now).
+The exception records the unpaid balance at detection and the expiry date in evidence.
+Settlement, cancellation and expiry changes resolve the open exception atomically.
+A dismissed date stays dismissed, but a later date can trigger a new exception.
+Check `errors` for failed writes. Constraint conflicts and already handled dates count as skipped.
+The sweep treats expiry as inclusive; matching's
 late exception is a separate, strict past-due-window check that refuses only payments made after the
 expiry instant with `LATE_BEYOND_WINDOW`. Both can legitimately produce an exception for the same truly
 late, unpaid expectation: the sweep raises `EXPECTATION_EXPIRED` against the expectation and matching

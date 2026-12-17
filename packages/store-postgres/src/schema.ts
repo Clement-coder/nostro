@@ -830,4 +830,14 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
     END $do$;
     ALTER TABLE ${s}.events ADD CONSTRAINT events_type_check CHECK (type IN (${EVENT_TYPES}));
   `,
+  (s) => `
+    UPDATE ${s}.exceptions x SET evidence = jsonb_set(x.evidence::jsonb, '{expiresAt}',
+      coalesce(to_jsonb(to_char(e.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')), 'null'::jsonb))::json
+      FROM ${s}.expectations e WHERE x.code = 'EXPECTATION_EXPIRED'
+      AND e.tenant_id = x.tenant_id AND e.id = x.expectation_id;
+    DROP INDEX ${s}.exceptions_expiry_once;
+    CREATE UNIQUE INDEX exceptions_expiry_once ON ${s}.exceptions (tenant_id, expectation_id)
+      WHERE code = 'EXPECTATION_EXPIRED' AND status = 'open';
+    CREATE INDEX expectations_expiry ON ${s}.expectations (tenant_id, status, expires_at);
+  `,
 ]

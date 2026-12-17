@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { StoreTx } from '@nostro-labs/nostro'
-import { Money, NATIVE, STORE_CONTRACT_VERSION, doctor } from '@nostro-labs/nostro'
+import { Money, NATIVE, STORE_CONTRACT_VERSION, sweepExpectations, doctor } from '@nostro-labs/nostro'
 import { describeStoreConformance, describeStoreProperties } from '@nostro-labs/store-conformance'
 import { SqliteStore, registerJournalFunctions } from '../src/index.js'
 import { MIGRATIONS } from '../src/schema.js'
@@ -148,6 +148,35 @@ describe('SqliteStore', () => {
   it('refuses an in-memory database, which a second connection could not share', () => {
     for (const filename of ['', ':memory:', 'file::memory:?cache=shared']) {
       expect(() => new SqliteStore({ filename })).toThrow(/needs a database file/)
+    }
+  })
+
+  it('preserves dismissed expiries across the expiry index upgrade', async () => {
+    const filename = freshFile()
+    const db = new Database(filename)
+    registerJournalFunctions(db)
+    for (const sql of MIGRATIONS.slice(0, -1)) db.exec(sql)
+    db.pragma('user_version = ' + (MIGRATIONS.length - 1))
+    db.close()
+    const old = new SqliteStore({ filename })
+    await old.transaction(async tx => {
+      const e = await tx.insertExpectation({
+        tenantId: 't', reference: 'EXP', account: 'G' + 'A'.repeat(55),
+        amount: Money.parse('10', NATIVE), expiresAt: new Date('2026-01-01'),
+      })
+      const x = await tx.openException({
+        tenantId: 't', code: 'EXPECTATION_EXPIRED', expectationId: e.id,
+        account: e.account, amount: e.amount, detail: 'expired', evidence: { status: 'open' },
+      })
+      await tx.resolveException('t', x.id, { status: 'dismissed', note: 'seen' })
+    })
+    await old.close()
+    const store = await freshStore(filename)
+    try {
+      const report = await sweepExpectations({ store, tenantId: 't', asOf: new Date('2026-02-01') })
+      expect(report).toMatchObject({ expired: 0, skipped: 1, errors: [] })
+    } finally {
+      await store.close()
     }
   })
 
