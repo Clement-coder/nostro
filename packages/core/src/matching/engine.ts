@@ -40,6 +40,7 @@ export type Decision =
       readonly amount: Money
       /** What the movement paid beyond what was owed; `null` if nothing. */
       readonly residual: Money | null
+      readonly identifier: boolean
       readonly strategy: string
       readonly score: number
       readonly evidence: Json
@@ -211,6 +212,7 @@ export function decide(
     expectationId: expectation.id,
     amount,
     residual: residual.isZero() ? null : residual,
+    identifier: top.signals.some(signal => signal.family === 'identifier'),
     strategy: strongest!.strategy,
     score: round(top.score),
     evidence,

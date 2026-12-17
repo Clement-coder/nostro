@@ -245,3 +245,17 @@ that needs a new receivable must record a new expectation explicitly. No transac
 Read links through `store.listRefundLinks({tenantId,creditMovementId})`, by `refundMovementId`, or
 by `movementIds`. `GET /v1/movements/{id}` returns `refunds` on either side, with exact decimal
 amounts. See [journal treatment](./journal.md#refunds).
+
+### Payments received before invoicing
+
+After reconciliation, `nostro serve` runs `rematch`. Run `nostro reconcile --rematch`
+to do the same manually. The first run starts at the current invoice event position.
+Use `--rematch --all` to check the entire waiting queue once, including older invoices.
+The batch size controls page length. A private tenant cursor watches invoice creation
+and amendment without holding back webhook retention. A pruned gap triggers a full pass.
+
+Only open unmatched, unexpected credit/debit, missing memo and ambiguous exceptions
+with no allocations qualify. The engine compares all current candidates and requires
+an identifier on the winner. A tie or payer and amount alone stays with a person.
+Resolution preserves prior evidence and records the new decision and journal adjustment
+in the transaction holding the payment lock.

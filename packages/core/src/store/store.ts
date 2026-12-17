@@ -236,6 +236,8 @@ export interface SyncStateRow {
 
 /** Read access. Every lookup is scoped by tenant; ids from another tenant read as absent. */
 export interface StoreReader extends JournalReader {
+  /** Read the private rematch position and latest invoice event in one round trip. */
+  rematchWindow(key: CursorKey): Promise<{ position: number | null; latest: number; pruned: number }>
   getEntity(tenantId: string, id: string): Promise<Entity | null>
   listEntities(query: EntityQuery): Promise<Entity[]>
   getAccountEntity(tenantId: string, network: string, account: string): Promise<AccountEntity | null>

@@ -389,6 +389,22 @@ describe('nostro sync', () => {
   })
 })
 
+it('starts at the current tail and rematches older payments only with --all', async () => {
+  const cwd = await migrated()
+  await nostro(cwd, ['sync', '--account', A], { fetch: paid().fetch })
+  await nostro(cwd, ['reconcile'])
+  await expect1042(cwd)
+  const retry = async (...extra: string[]) => {
+    const result = await nostro(cwd, ['reconcile', '--rematch', '--json', ...extra])
+    expect(result.code, result.stderr).toBe(0)
+    return JSON.parse(result.stdout).rematched.allocated
+  }
+  expect(await retry()).toBe(0)
+  expect(await retry('--all')).toBe(1)
+  expect(await retry('--all')).toBe(0)
+  expect((await nostro(cwd, ['reconcile', '--all'])).code).not.toBe(0)
+})
+
 describe('nostro reconcile', () => {
   it('decides every pending movement and posts each to the journal; a rerun has nothing to do', async () => {
     const cwd = await migrated()

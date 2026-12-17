@@ -36,6 +36,7 @@ import {
   getConsumerStatus,
   normalizeReference,
   postJournal,
+  applyMovement, rematch,
   reconcile,
   rewindConsumer,
   sweepExpectations,
@@ -1508,6 +1509,55 @@ export function describeStoreConformance(
         await expect(
           rewindConsumer(store, { tenantId: T, consumer: 'webhook', expectedSeq: events[0]!.seq, toSeq: 0, actor: 'x', at: AT }),
         ).rejects.toBeInstanceOf(EventHistoryPrunedError)
+      })
+    })
+
+    describe('late invoices', () => {
+      const retry = () => rematch({ store, tenantId: T, limit: 1 })
+      const memo = { type: 'text' as const, value: 'INV-1042' }
+      for (const mode of ['reference', 'muxed', 'memoId', 'amend'] as const) {
+        it('settles a waiting payment via ' + mode + ' once', async () => {
+          const m = await record({ amount: usdc('10'), ...(mode === 'muxed' ? { muxedId: 42n } :
+            { memo: mode === 'memoId' ? { type: 'id' as const, value: 42n } : memo }) })
+          await reconcile({ store, tenantId: T })
+          expect((await retry()).allocated).toBe(0)
+          const e = await store.transaction(tx => tx.insertExpectation({
+            tenantId: T, reference: mode === 'reference' ? memo.value : 'OTHER', account: ACCOUNT,
+            amount: m.amount, ...(mode === 'muxed' ? { muxedId: 42n } : {}),
+            ...(mode === 'memoId' ? { memo: { type: 'id' as const, value: 42n } } : {}),
+          }))
+          if (mode === 'amend') await store.transaction(tx => tx.amendExpectation(T, e.id, { memo }, 'correct memo'))
+          expect((await retry()).allocated).toBe(1)
+          expect((await retry()).scanned).toBe(0)
+          expect((await store.listExceptions({ tenantId: T, movementId: m.id }))[0]?.status).toBe('resolved')
+          expect((await store.listAllocations({ tenantId: T, movementId: m.id }))[0]?.score).toBeGreaterThan(0)
+          expect((await doctor({ store, tenantId: T })).findings).toEqual([])
+        })
+      }
+
+      it('leaves ties and amount-only matches for review', async () => {
+        await record({ memo, amount: usdc('10') })
+        await record({ amount: usdc('10') })
+        await reconcile({ store, tenantId: T })
+        await retry()
+        for (const reference of ['A-1', 'A-2']) {
+          await store.transaction(tx => tx.insertExpectation({ tenantId: T, account: ACCOUNT, reference, memo, amount: usdc('10') }))
+        }
+        expect((await retry()).allocated).toBe(0)
+        expect(await store.listExceptions({ tenantId: T, status: 'open' })).toHaveLength(2)
+      })
+
+      it('serializes a manual decision against rematching', async () => {
+        const m = await record({ memo, amount: usdc('10') })
+        await reconcile({ store, tenantId: T })
+        await retry()
+        const e = await expect10(memo.value)
+        const [automatic] = await Promise.allSettled([retry(), applyMovement({
+          store, tenantId: T, movementId: m.id, allocations: [{ expectationId: e.id }], note: 'operator',
+        })])
+        expect(automatic.status).toBe('fulfilled')
+        expect(await store.listAllocations({ tenantId: T, movementId: m.id })).toHaveLength(1)
+        expect((await doctor({ store, tenantId: T })).ok).toBe(true)
       })
     })
 

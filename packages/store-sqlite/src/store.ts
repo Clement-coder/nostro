@@ -781,6 +781,17 @@ w.add('tenant_id = ?', query.tenantId)
     return entries.map((e) => toJournalEntry(e, byEntry.get(e.id as string) ?? []))
   }
 
+  async rematchWindow(k: CursorKey) {
+    const sql = `SELECT
+      (SELECT value FROM cursors WHERE tenant_id = ? AND network = ? AND source = ? AND account = ?) AS saved,
+      (SELECT MAX(seq) FROM events WHERE tenant_id = ? AND type IN ('expectation.created','expectation.amended')) AS latest,
+      (SELECT pruned_through FROM event_prune_state WHERE tenant_id = ?) AS pruned`
+    const args = [k.tenantId, k.network, k.source, k.account, k.tenantId, k.tenantId]
+    const row = this.one(sql, args)!
+    const pruned = Number(row!.pruned ?? 0)
+    return { position: row!.saved == null ? null : Number(row!.saved), latest: Math.max(pruned, Number(row!.latest ?? 0)), pruned }
+  }
+
   async getCursor(k: CursorKey): Promise<string | null> {
     const row = this.one(
       'SELECT value FROM cursors WHERE tenant_id = ? AND network = ? AND source = ? AND account = ?',

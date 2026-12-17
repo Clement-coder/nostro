@@ -602,6 +602,20 @@ abstract class MemoryReader implements StoreReader {
     return q.limit === undefined ? out : out.slice(0, q.limit)
   }
 
+  async rematchWindow(k: CursorKey) {
+    this.check()
+    const state = this.snapshot()
+    const saved = state.cursors.get(cursorKey(k))
+    const pruned = state.eventPrunedThrough.get(k.tenantId) ?? 0
+    let latest = pruned
+    for (const event of state.events.values()) {
+      if (event.tenantId === k.tenantId && (event.type === 'expectation.created' || event.type === 'expectation.amended')) {
+        latest = Math.max(latest, event.seq)
+      }
+    }
+    return { position: saved == null ? null : Number(saved), latest, pruned }
+  }
+
   async getCursor(k: CursorKey): Promise<string | null> {
     this.check()
     return this.snapshot().cursors.get(cursorKey(k)) ?? null
