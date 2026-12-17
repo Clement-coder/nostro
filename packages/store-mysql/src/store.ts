@@ -1272,12 +1272,22 @@ class MysqlTx extends MysqlReader implements StoreTx {
     await this.run(
       `INSERT INTO ${this.s}.schedules (
          id, tenant_id, reference_pattern, account, direction, asset, decimals, amount,
-         memo_type, memo_value, memo_text, payers, cadence, start_at, end_at, ended_at, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, n.tenantId, n.referencePattern, n.account, n.direction ?? 'credit', n.amount.asset, n.amount.decimals, n.amount.raw.toString(), memoType, memoValue, memoText, JSON.stringify(n.payers ?? []), JSON.stringify(n.cadence), n.startAt, n.endAt ?? null, null, now, now],
+         memo_type, memo_value, memo_text, payers, cadence, start_at, end_at, ended_at, created_at, updated_at, due_after_days, expires_after_days
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, n.tenantId, n.referencePattern, n.account, n.direction ?? 'credit', n.amount.asset, n.amount.decimals, n.amount.raw.toString(), memoType, memoValue, memoText, JSON.stringify(n.payers ?? []), JSON.stringify(n.cadence), n.startAt, n.endAt ?? null, null, now, now, n.dueAfterDays ?? 0, n.expiresAfterDays ?? null],
     )
     const [row] = await this.run<ScheduleRow>(`SELECT * FROM ${this.s}.schedules WHERE id = ?`, [id])
     return toSchedule(row!)
+  }
+
+  async advanceSchedule(tenantId: string, id: string, through: Date): Promise<boolean> {
+    const [row] = await this.run<ScheduleRow>(
+      `SELECT * FROM ${this.s}.schedules WHERE tenant_id = ? AND id = ? FOR UPDATE`, [tenantId, id],
+    )
+    if (!row || row.ended_at || (row.generated_through && row.generated_through >= through)) return false
+    await this.run(`UPDATE ${this.s}.schedules SET generated_through = ? WHERE tenant_id = ? AND id = ?`,
+      [through, tenantId, id])
+    return true
   }
 
   async endSchedule(tenantId: string, id: string, endedAt: Date): Promise<Schedule> {
@@ -1355,9 +1365,9 @@ class MysqlTx extends MysqlReader implements StoreTx {
       await this.run(
         `INSERT INTO ${this.s}.expectations (
            id, tenant_id, reference, account, direction, asset, decimals, amount, muxed_id,
-           memo_type, memo_value, memo_text, payers, due_at, expires_at, status, metadata,
+           memo_type, memo_value, memo_text, payers, due_at, expires_at, status, metadata, schedule_id, schedule_period,
            fingerprint_suffix, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)`,
         [
           id,
           n.tenantId,
@@ -1375,6 +1385,7 @@ class MysqlTx extends MysqlReader implements StoreTx {
           n.dueAt ?? null,
           n.expiresAt ?? null,
           JSON.stringify(n.metadata ?? {}),
+          n.scheduleId ?? null, n.schedulePeriod ?? null,
           fingerprintSuffix == null ? null : fingerprintSuffix.toString(),
           now,
           now,

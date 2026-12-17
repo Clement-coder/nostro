@@ -830,4 +830,12 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
     END $do$;
     ALTER TABLE ${s}.events ADD CONSTRAINT events_type_check CHECK (type IN (${EVENT_TYPES}));
   `,
+  (s) => `
+    ALTER TABLE ${s}.expectations ADD COLUMN IF NOT EXISTS schedule_id TEXT;
+    ALTER TABLE ${s}.expectations ADD COLUMN IF NOT EXISTS schedule_period TEXT;
+    ALTER TABLE ${s}.schedules ADD COLUMN IF NOT EXISTS due_after_days INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ${s}.schedules ADD COLUMN IF NOT EXISTS expires_after_days INTEGER;
+    ALTER TABLE ${s}.schedules ADD COLUMN IF NOT EXISTS generated_through timestamptz;
+    UPDATE ${s}.expectations SET schedule_id = metadata->>'scheduleId', schedule_period = metadata->>'schedulePeriod';
+  `,
 ]

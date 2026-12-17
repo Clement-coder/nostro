@@ -1086,7 +1086,7 @@ describe('schedules', () => {
       [{ memo: { type: 'text', value: 'x'.repeat(29) } }, /28 bytes/],
       [{ memo: { type: 'id', value: '18446744073709551616' } }, /2\^64/],
       [{ memo: { type: 'hash', value: 'abc' } }, /64 hex/],
-      [{ cadence: { kind: 'monthly', day: 31 } }, /./],
+      [{ cadence: { kind: 'monthly', day: 32 } }, /./],
       [{ cadence: { kind: 'weekly', day: 1.5 } }, /./],
     ] as const) {
       const res = await app.inject({ method: 'POST', url: '/v1/schedules', headers: auth(), payload: { ...body, ...over } })

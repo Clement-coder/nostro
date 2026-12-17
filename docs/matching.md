@@ -245,3 +245,13 @@ that needs a new receivable must record a new expectation explicitly. No transac
 Read links through `store.listRefundLinks({tenantId,creditMovementId})`, by `refundMovementId`, or
 by `movementIds`. `GET /v1/movements/{id}` returns `refunds` on either side, with exact decimal
 amounts. See [journal treatment](./journal.md#refunds).
+
+### Subscription schedules
+
+Use `nostro schedule create 'SUB-{period}' --account <G-address> --amount 10 --cadence monthly:31 --start-at 2026-01-01 --memo SUB-42 --payers <G-address> --due-after-days 2 --expires-after-days 14`.
+The monthly day clamps to the last day of shorter months. Due and expiry offsets count
+UTC days from the period date. Due defaults to zero days and expiry is optional.
+Generation records its last period transactionally. Amending metadata preserves the
+schedule identity. When identifiers tie within one schedule, the oldest unpaid period
+wins. Excess stays an overpayment and a fully paid schedule yields a duplicate.
+Ties across schedules still require review.

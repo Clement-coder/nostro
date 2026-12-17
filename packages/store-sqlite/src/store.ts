@@ -325,6 +325,8 @@ const toExpectation = (r: Row): Expectation =>
     expiresAt: date(r.expires_at),
     status: r.status as Expectation['status'],
     cancelReason: r.cancel_reason as string | null,
+    scheduleId: r.schedule_id as string | null,
+    schedulePeriod: r.schedule_period as string | null,
     metadata: Object.freeze(JSON.parse(r.metadata as string) as Record<string, string>),
     fingerprintSuffix: r.fingerprint_suffix == null ? null : BigInt(r.fingerprint_suffix as string),
     createdAt: date(r.created_at)!,
@@ -357,6 +359,9 @@ const toSchedule = (r: Row): Schedule =>
   Object.freeze({
     id: r.id as string,
     tenantId: r.tenant_id as string,
+    dueAfterDays: r.due_after_days as number,
+    expiresAfterDays: r.expires_after_days as number | null,
+    generatedThrough: date(r.generated_through),
     referencePattern: r.reference_pattern as string,
     account: r.account as string,
     direction: r.direction as Direction,
@@ -1316,12 +1321,19 @@ class SqliteTx extends SqliteReader implements StoreTx {
     const row = this.one(
       `INSERT INTO schedules (
          id, tenant_id, reference_pattern, account, direction, asset, decimals, amount,
-         memo_type, memo_value, memo_text, payers, cadence, start_at, end_at, ended_at, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         memo_type, memo_value, memo_text, payers, cadence, start_at, end_at, ended_at, created_at, updated_at, due_after_days, expires_after_days
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        RETURNING *`,
-      [id, n.tenantId, n.referencePattern, n.account, n.direction ?? 'credit', n.amount.asset, n.amount.decimals, n.amount.raw.toString(), memoType, memoValue, memoText, JSON.stringify(n.payers ?? []), JSON.stringify(n.cadence), n.startAt.getTime(), ms(n.endAt), null, now, now],
+      [id, n.tenantId, n.referencePattern, n.account, n.direction ?? 'credit', n.amount.asset, n.amount.decimals, n.amount.raw.toString(), memoType, memoValue, memoText, JSON.stringify(n.payers ?? []), JSON.stringify(n.cadence), n.startAt.getTime(), ms(n.endAt), null, now, now, n.dueAfterDays ?? 0, n.expiresAfterDays ?? null],
     ) as Row
     return toSchedule(row)
+  }
+
+  async advanceSchedule(tenantId: string, id: string, through: Date): Promise<boolean> {
+    const result = this.db.prepare(`UPDATE schedules SET generated_through = ?
+      WHERE tenant_id = ? AND id = ? AND ended_at IS NULL
+      AND (generated_through IS NULL OR generated_through < ?)`).run(through.getTime(), tenantId, id, through.getTime())
+    return result.changes === 1
   }
 
   async endSchedule(tenantId: string, id: string, endedAt: Date): Promise<Schedule> {
@@ -1376,9 +1388,9 @@ class SqliteTx extends SqliteReader implements StoreTx {
     const row = this.one(
       `INSERT INTO expectations (
          id, tenant_id, reference, account, direction, asset, decimals, amount, muxed_id,
-         memo_type, memo_value, memo_text, payers, due_at, expires_at, status, metadata,
+         memo_type, memo_value, memo_text, payers, due_at, expires_at, status, metadata, schedule_id, schedule_period,
          fingerprint_suffix, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)
        RETURNING *`,
       [
         id,
@@ -1397,6 +1409,7 @@ class SqliteTx extends SqliteReader implements StoreTx {
         ms(n.dueAt),
         ms(n.expiresAt),
         JSON.stringify(n.metadata ?? {}),
+          n.scheduleId ?? null, n.schedulePeriod ?? null,
         fingerprintSuffix == null ? null : fingerprintSuffix.toString(),
         now,
         now,

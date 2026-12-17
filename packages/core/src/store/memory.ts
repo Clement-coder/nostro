@@ -1051,6 +1051,9 @@ class MemoryTx extends MemoryReader implements StoreTx {
     const schedule: Schedule = Object.freeze({
       id: this.ids(),
       tenantId: n.tenantId,
+      generatedThrough: null,
+      dueAfterDays: n.dueAfterDays ?? 0,
+      expiresAfterDays: n.expiresAfterDays ?? null,
       referencePattern: n.referencePattern,
       account: n.account,
       direction: n.direction ?? 'credit',
@@ -1066,6 +1069,14 @@ class MemoryTx extends MemoryReader implements StoreTx {
     })
     this.draft.schedules.set(schedule.id, schedule)
     return schedule
+  }
+
+  async advanceSchedule(tenantId: string, id: string, through: Date): Promise<boolean> {
+    this.check()
+    const sc = this.draft.schedules.get(id)
+    if (!sc || sc.tenantId !== tenantId || sc.endedAt || (sc.generatedThrough && sc.generatedThrough >= through)) return false
+    this.draft.schedules.set(id, Object.freeze({ ...sc, generatedThrough: through }))
+    return true
   }
 
   async endSchedule(tenantId: string, id: string, endedAt: Date): Promise<Schedule> {
@@ -1151,6 +1162,8 @@ class MemoryTx extends MemoryReader implements StoreTx {
       expiresAt: n.expiresAt == null ? null : copyDate(n.expiresAt),
       status: 'open',
       cancelReason: null,
+      scheduleId: n.scheduleId ?? null,
+      schedulePeriod: n.schedulePeriod ?? null,
       metadata: Object.freeze({ ...(n.metadata ?? {}) }),
       fingerprintSuffix,
       createdAt: now,

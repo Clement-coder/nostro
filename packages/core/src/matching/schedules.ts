@@ -1,6 +1,5 @@
 import type { Schedule, ScheduleCadence, NewExpectation } from '../model/index.js'
 import type { Store } from '../store/store.js'
-import { ConstraintError } from '../store/store.js'
 
 export interface GenerateExpectationsOptions {
   readonly store: Store
@@ -66,7 +65,7 @@ function renderReference(pattern: string, period: string): string { return patte
 
 export function scheduleOccurrences(sc: Schedule, until: Date): { at: Date; period: string; reference: string }[] {
   const end = sc.endAt && sc.endAt.getTime() < until.getTime() ? sc.endAt : until
-  let cur = firstOccurrence(sc.cadence, sc.startAt)
+  let cur = sc.generatedThrough ? nextOccurrence(sc.cadence, sc.generatedThrough) : firstOccurrence(sc.cadence, sc.startAt)
   const out: { at: Date; period: string; reference: string }[] = []
   let guard = 0
   while (cur.getTime() <= end.getTime() && guard++ < 10000) {
@@ -78,13 +77,11 @@ export function scheduleOccurrences(sc: Schedule, until: Date): { at: Date; peri
 }
 
 export async function generateExpectations(opts: GenerateExpectationsOptions): Promise<GenerateExpectationsResult> {
-  const schedules = await opts.store.listSchedules({ tenantId: opts.tenantId, activeOnly: true })
+  const schedules = await opts.store.listSchedules({ tenantId: opts.tenantId, activeOnly: true, limit: 2_147_483_647 })
   let created = 0
   for (const sc of schedules) {
     if (sc.endedAt) continue
     for (const occ of scheduleOccurrences(sc, opts.until)) {
-      const existing = await opts.store.getExpectationByReference(opts.tenantId, occ.reference)
-      if (existing) continue
       const n: NewExpectation = {
         tenantId: sc.tenantId,
         reference: occ.reference,
@@ -93,20 +90,20 @@ export async function generateExpectations(opts: GenerateExpectationsOptions): P
         amount: sc.amount,
         ...(sc.memo ? { memo: sc.memo } : {}),
         payers: [...sc.payers],
+        scheduleId: sc.id,
+        schedulePeriod: occ.period,
+        dueAt: new Date(occ.at.getTime() + sc.dueAfterDays * 86400000),
+        expiresAt: sc.expiresAfterDays == null ? null : new Date(occ.at.getTime() + sc.expiresAfterDays * 86400000),
         metadata: { scheduleId: sc.id, schedulePeriod: occ.period },
       }
-      try {
-        await opts.store.transaction(async (tx) => {
-          const again = await tx.getExpectationByReference(opts.tenantId, occ.reference)
-          if (again) return
-          await tx.insertExpectation(n)
-        })
-        const check = await opts.store.getExpectationByReference(opts.tenantId, occ.reference)
-        if (check) created++
-      } catch (e) {
-        if (e instanceof ConstraintError && e.constraint === 'expectation_reference_unique') continue
-        throw e
-      }
+      // Claim the period under the schedule row lock. A failed insert rolls back the cursor too.
+      const inserted = await opts.store.transaction(async tx => {
+        if (!await tx.advanceSchedule(sc.tenantId, sc.id, occ.at)) return false
+        if (await tx.getExpectationByReference(sc.tenantId, occ.reference)) return false
+        await tx.insertExpectation(n)
+        return true
+      })
+      if (inserted) created++
     }
   }
   return { created, schedules: schedules.length }

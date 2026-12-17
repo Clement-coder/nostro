@@ -130,7 +130,8 @@ export function decide(
     .sort(rank)
   const evidence: Json = { candidates: scored.slice(0, 10).map(describe) }
 
-  const [top, second] = scored
+  const [first, second] = scored
+  let top = first
   if (top === undefined) {
     const code = unmatchedCode(movement, candidates)
     return {
@@ -143,7 +144,22 @@ export function decide(
     }
   }
 
-  const lead = second === undefined ? top.score : top.score - second.score
+  let lead = second === undefined ? top.score : top.score - second.score
+  const scheduleId = top.candidate.expectation.scheduleId
+  if (scheduleId && second && lead < margin && top.score >= threshold) {
+    const best = top.score
+    const tied = scored.filter(row => best - row.score < margin)
+    if (tied.every(({ candidate: { expectation: e } }) => e.scheduleId === scheduleId && e.schedulePeriod)) {
+      const unpaid = tied.filter(row => !row.candidate.remaining.isZero())
+      unpaid.sort((a, b) => a.candidate.expectation.schedulePeriod!.localeCompare(b.candidate.expectation.schedulePeriod!))
+      if (!unpaid.length) {
+        return { outcome: 'exception', code: 'DUPLICATE_PAYMENT', expectationId: top.candidate.expectation.id,
+          amount: movement.amount, detail: 'All matching subscription periods are settled.', evidence }
+      }
+      top = unpaid[0]!
+      lead = margin
+    }
+  }
   const strongest = [...top.signals].sort((a, b) => b.score - a.score)[0]
   if (top.score < threshold) {
     // A truncated memo is a strong hint, not an identifier. Name the likely

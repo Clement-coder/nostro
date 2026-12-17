@@ -863,4 +863,12 @@ PRIMARY KEY (tenant_id, destination)
        SET seq = max(seq, (SELECT coalesce(max(pruned_through), 0) FROM event_prune_state))
      WHERE name = 'events';
   `,
+  `
+    ALTER TABLE expectations ADD COLUMN schedule_id TEXT;
+    ALTER TABLE expectations ADD COLUMN schedule_period TEXT;
+    ALTER TABLE schedules ADD COLUMN due_after_days INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE schedules ADD COLUMN expires_after_days INTEGER;
+    ALTER TABLE schedules ADD COLUMN generated_through INTEGER;
+    UPDATE expectations SET schedule_id = json_extract(metadata, '$.scheduleId'), schedule_period = json_extract(metadata, '$.schedulePeriod');
+  `,
 ]
