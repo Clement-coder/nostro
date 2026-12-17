@@ -10,6 +10,24 @@ pnpm test
 
 Node ≥ 22 (Node 20 reached end-of-life on 2026-04-30), pnpm 10.16.
 
+## Lint
+
+`pnpm lint` runs ESLint 9 flat config with typed TypeScript parsing over package
+source and tests. In addition to the standard TypeScript checks, local rules in
+`tools/eslint-plugin-nostro/` enforce the money non-negotiables:
+
+- `nostro/no-number-money`: no `Number()`, `parseFloat()` or unary `+` on a bigint
+  raw amount, a decimal amount string, or an amount-like field. Legitimate seq,
+  ledger, webhook timestamp and CLI/integer parsing is allowed by typed
+  exceptions; elsewhere a narrow inline `// eslint-disable-next-line ... -- reason`
+  after `--` is required.
+- `nostro/no-asset-code-comparison`: no equality comparison on `asset_code`,
+  `assetCode` or its variants without the matching issuer.
+- `nostro/no-amount-number-field`: no `number`-typed amount/balance field in
+  model/store code.
+
+Every rule has RuleTester coverage: `pnpm vitest run tools/eslint-plugin-nostro`.
+
 ## Layering rule
 
 `packages/server` imports nostro only through its public entry point (`'@nostro-labs/nostro'`), never a path

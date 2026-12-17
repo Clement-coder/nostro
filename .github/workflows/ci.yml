@@ -59,6 +59,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r typecheck
+      - run: pnpm lint
+      - run: pnpm vitest run tools/eslint-plugin-nostro
       - run: pnpm -r build
       - run: pnpm test
       - name: Verify SQLite backup and restore
