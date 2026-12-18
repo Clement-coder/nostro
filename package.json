@@ -10,7 +10,9 @@
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "contracts:generate": "node scripts/check-api-contracts.mjs generate",
+    "contracts:check": "node scripts/check-api-contracts.mjs check"
   },
   "devDependencies": {
     "@nostro-labs/nostro": "workspace:*",

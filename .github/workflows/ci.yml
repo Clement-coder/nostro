@@ -62,6 +62,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm vitest run tools/eslint-plugin-nostro
       - run: pnpm -r build
+      - run: pnpm contracts:check
       - run: pnpm test
       - name: Verify SQLite backup and restore
         run: node scripts/check-backup-restore.mjs

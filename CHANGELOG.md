@@ -5,6 +5,11 @@ before 1.0, a minor version may change the API.
 
 ## Unreleased
 
+- **Public API contract reports.** `contracts/` tracks deterministic reports for published package
+  TypeScript entrypoints (including core subpaths), the server OpenAPI document, webhook event/payload
+  shapes, and CLI commands/options/JSON error envelope. `pnpm contracts:generate` regenerates and
+  `pnpm contracts:check` fails on drift; CI and release run the check. Contract-changing PRs need a
+  changelog entry, and removals/narrowings require the `breaking` label.
 - **Library loops with `AbortSignal` support.** `syncUntilCaughtUp()`, `reconcileUntilDone()`,
   `postUntilDone()` and `deliverUntilDone()` are the bounded loops the CLI wrote around `sync()`,
   `reconcile()`, `postJournal()` and `deliverWebhooks()`, moved into `@nostro-labs/nostro` so a
