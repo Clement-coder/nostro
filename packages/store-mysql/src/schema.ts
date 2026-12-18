@@ -629,5 +629,11 @@ export const MIGRATIONS: readonly ((s: string) => readonly string[])[] = [
     `INSERT IGNORE INTO ${s}.export_batches (tenant_id, destination, number, format, first_seq, last_seq, entity_id, line_count, totals, checksum, created_at)
        SELECT tenant_id, destination, 0, '', 1, last_seq, NULL, 0, '{}', '', last_exported_at FROM ${s}.exports`,
   ],
+  (s) => [
+    `CREATE INDEX movements_tenant_seq ON ${s}.movements (tenant_id, seq)`,
+    `CREATE INDEX expectations_tenant_seq ON ${s}.expectations (tenant_id, seq)`,
+    `CREATE INDEX exceptions_tenant_seq ON ${s}.exceptions (tenant_id, seq)`,
+    `CREATE INDEX journal_entries_tenant_seq ON ${s}.journal_entries (tenant_id, seq)`,
+  ],
 
 ]

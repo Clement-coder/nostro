@@ -883,5 +883,11 @@ PRIMARY KEY (tenant_id, destination)
              CASE WHEN last_exported_at < 100000000000 THEN last_exported_at * 1000 ELSE last_exported_at END
         FROM exports;
   `,
+  `
+    CREATE INDEX IF NOT EXISTS movements_tenant_seq ON movements (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS expectations_tenant_seq ON expectations (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS exceptions_tenant_seq ON exceptions (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS journal_entries_tenant_seq ON journal_entries (tenant_id, seq);
+  `,
 
 ]
