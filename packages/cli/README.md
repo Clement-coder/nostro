@@ -12,6 +12,7 @@ npm install -g @nostro-labs/cli
 nostro migrate                                       # create ./nostro.db
 nostro migrate --db mysql://localhost/nostro         # or a MySQL 8 database named in the URL
 nostro sync --account G...                           # ingest every effect and fee Horizon keeps
+nostro sync --account G... --rpc https://soroban-testnet.stellar.org --token C...:7
 nostro expect INV-1042 --account G... --amount 25    # record what you are owed
 nostro reconcile                                     # decide every pending movement, and post it
 nostro exceptions                                    # what needs a person, and why
@@ -24,7 +25,7 @@ nostro export --output journal.csv                   # the journal, a row per li
 |---|---|
 | `config` | Prints every resolved setting and its source (flag, environment, profile or default), in text or `--json`. |
 | `migrate` | Creates the database, or applies the migrations it is missing. The only command that changes the schema; every other one refuses a database that is not exactly at the version it expects. |
-| `sync` | Ingests effects and fees for each `--account`, until caught up (or one round with `--once`). |
+| `sync` | Ingests effects and fees for each `--account`, plus SEP-41 token events when `--rpc` and `--token` are given, until caught up (or one round with `--once`). |
 | `expect` | Records an expectation: a reference, an account, an amount, and optionally a muxed id, a memo, payers, due and expiry dates. Never rounds an amount. |
 | `import` | Records many expectations from a CSV or JSON Lines file, all or nothing, with `--dry-run` to check first. Re-running is safe. See [Importing expectations](#importing-expectations). |
 | `expectations` | Lists expectations with what has been allocated to each. |
@@ -90,6 +91,8 @@ rest. Options can also come from the environment:
 | `NOSTRO_ACCOUNTS` | `--account`, comma or space separated |
 | `NOSTRO_NETWORK` | `--network` (`testnet`, the default, or `public`) |
 | `NOSTRO_HORIZON_URL` | `--horizon` |
+| `NOSTRO_RPC_URL` | `--rpc`, the Stellar RPC endpoint for token events |
+| `NOSTRO_TOKENS` | `--token`, comma or space separated `C...:<decimals>` entries |
 | `NOSTRO_PG_SCHEMA` | the PostgreSQL schema to use (default `nostro`) |
 | `NOSTRO_API_KEYS` | `serve`: `tenant:key` pairs, comma separated |
 | `NOSTRO_WEBHOOK_URL` | `serve`: `--webhook-url` |

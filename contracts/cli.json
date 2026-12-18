@@ -1278,6 +1278,9 @@
         "rate-limit": {
           "type": "string"
         },
+        "rpc": {
+          "type": "string"
+        },
         "shutdown-timeout": {
           "type": "string"
         },
@@ -1285,6 +1288,10 @@
           "type": "boolean"
         },
         "tenant": {
+          "type": "string"
+        },
+        "token": {
+          "multiple": true,
           "type": "string"
         },
         "webhook-url": {
@@ -1368,11 +1375,18 @@
         "rate-limit": {
           "type": "string"
         },
+        "rpc": {
+          "type": "string"
+        },
         "tenant": {
+          "type": "string"
+        },
+        "token": {
+          "multiple": true,
           "type": "string"
         }
       },
-      "summary": "Ingest the accounts' history from Horizon",
+      "summary": "Ingest the accounts' history from Horizon and/or RPC token events",
       "supportsJson": true,
       "supportsJsonl": false,
       "usage": "--account <G...> [options]"

@@ -17,7 +17,7 @@
                 "type": "readonly Command[]"
               },
               {
-                "declaration": "export interface Io { readonly stdout: Output; readonly stderr: Output; readonly env: Readonly<Record<string, string | undefined>>; /** Relative database paths and output files resolve against this. */ readonly cwd: string; /** Used for every Horizon request. Defaults to the global `fetch`. */ readonly fetch?: typeof globalThis.fetch; /** Ends a long-running command, such as `serve`, cleanly. `bin.ts` fires it on SIGINT and SIGTERM. */ readonly signal?: AbortSignal; /** Everything on standard input, read to its end. Only `nostro import -` needs it. */ readonly readStdin?: () => Promise<string>; /** True when standard input and standard output are both terminals. `nostro review` needs it. */ readonly interactive?: boolean; /** Asks a question and returns the answer, or null when input has ended. */ readonly prompt?: (question: string) => Promise<string | null>; /** The config file loaded once by `main()`. Commands read resolved settings from it. */ readonly config?: LoadedConfig; }",
+                "declaration": "export interface Io { readonly stdout: Output; readonly stderr: Output; readonly env: Readonly<Record<string, string | undefined>>; /** Relative database paths and output files resolve against this. */ readonly cwd: string; /** Used for every Horizon and RPC request. Defaults to the global `fetch`. */ readonly fetch?: typeof globalThis.fetch; /** Ends a long-running command, such as `serve`, cleanly. `bin.ts` fires it on SIGINT and SIGTERM. */ readonly signal?: AbortSignal; /** Everything on standard input, read to its end. Only `nostro import -` needs it. */ readonly readStdin?: () => Promise<string>; /** True when standard input and standard output are both terminals. `nostro review` needs it. */ readonly interactive?: boolean; /** Asks a question and returns the answer, or null when input has ended. */ readonly prompt?: (question: string) => Promise<string | null>; /** The config file loaded once by `main()`. Commands read resolved settings from it. */ readonly config?: LoadedConfig; }",
                 "kind": [
                   "interface"
                 ],
@@ -1405,8 +1405,43 @@
                 "kind": [
                   "function"
                 ],
+                "name": "decodeAmount",
+                "type": "(base64: string) => { amount: bigint; toMuxedId: bigint | null; }"
+              },
+              {
+                "declaration": "export type DecodedScVal = { readonly type: 'bool'; readonly value: boolean; } | { readonly type: 'void'; } | { readonly type: 'number'; readonly value: bigint; } | { readonly type: 'string' | 'symbol'; readonly value: string; } | { readonly type: 'bytes'; readonly value: string; } | { readonly type: 'address'; readonly value: string; } | { readonly type: 'vec'; readonly value: readonly DecodedScVal[]; } | { readonly type: 'map'; readonly value: readonly { readonly key: DecodedScVal; readonly value: DecodedScVal; }[]; };",
+                "kind": [
+                  "type"
+                ],
+                "name": "DecodedScVal"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
                 "name": "decodeInputs",
                 "type": "(inputs: DecisionInputsJson) => ReplayInputs"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
+                "name": "decodeScVal",
+                "type": "(base64: string) => DecodedScVal"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
+                "name": "decodeTopic",
+                "type": "(base64: string) => string"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
+                "name": "decodeTopics",
+                "type": "(topics: readonly string[]) => string[]"
               },
               {
                 "kind": [
@@ -1595,6 +1630,27 @@
                   "interface"
                 ],
                 "name": "DoctorReport"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
+                "name": "encodeAccountId",
+                "type": "(payload: Uint8Array) => string"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
+                "name": "encodeContractId",
+                "type": "(payload: Uint8Array) => string"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
+                "name": "encodeMuxedId",
+                "type": "(payload: Uint8Array, id: bigint) => string"
               },
               {
                 "kind": [
@@ -1906,6 +1962,13 @@
                 "type": "(attempt: DeliveryAttempt | null) => string | null"
               },
               {
+                "declaration": "export interface FetchMovementsResult { readonly movements: readonly NewMovement[]; readonly cursor: string | null; readonly caughtUp: boolean; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "FetchMovementsResult"
+              },
+              {
                 "declaration": "export interface Finding { readonly invariant: Invariant; readonly severity: Severity; readonly code: FindingCode; readonly detail: string; readonly movementId: string | null; readonly entryId: string | null; readonly account: string | null; readonly asset: AssetId | null; }",
                 "kind": [
                   "interface"
@@ -1962,6 +2025,34 @@
                 ],
                 "name": "getConsumerStatus",
                 "type": "(store: Store, tenantId: string, consumer: string) => Promise<ConsumerStatus>"
+              },
+              {
+                "declaration": "export interface GetEventsFilter { /** `contract` or `system`. Events for tokens are always contract events. */ type?: 'contract' | 'system'; /** Up to 5 contract ids per filter. */ contractIds?: string[]; /** * Topic segments. Each inner array is one filter segment; wildcards are `*`; * a trailing `**` matches the rest. Up to 5 filters, 1–4 segments each. * Segments are base64-encoded ScVals, as returned by RPC. */ topics?: string[][]; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "GetEventsFilter"
+              },
+              {
+                "declaration": "export interface GetEventsParams { startLedger?: number; endLedger?: number; filters?: GetEventsFilter[]; xdrFormat?: 'base64' | 'json'; pagination?: { cursor?: string; limit?: number; }; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "GetEventsParams"
+              },
+              {
+                "declaration": "export interface GetEventsResult { /** Tip observed by the responding server. A paginated response can still have unread events. */ latestLedger?: number; /** Oldest ledger the server keeps events for. */ oldestLedger?: number; events: RpcEvent[]; /** Cursor to pass as `pagination.cursor` in the next request. */ cursor: string | null; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "GetEventsResult"
+              },
+              {
+                "declaration": "export interface GetHealthResult { status: string; latestLedger: number; oldestLedger: number; ledgerRetentionWindow: number; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "GetHealthResult"
               },
               {
                 "declaration": "export interface HorizonAccount { readonly id: string; /** The ledger the account entry, and so its native balance, last changed in. */ readonly last_modified_ledger: number; readonly balances: readonly HorizonBalance[]; }",
@@ -2247,6 +2338,13 @@
                 "kind": [
                   "function"
                 ],
+                "name": "isSep11AssetTopic",
+                "type": "(value: string) => boolean"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
                 "name": "issueMuxedId",
                 "type": "(max: bigint) => bigint"
               },
@@ -2508,6 +2606,13 @@
                   "interface"
                 ],
                 "name": "LedgerEntryLine"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
+                "name": "ledgerOfEventId",
+                "type": "(id: string) => number | null"
               },
               {
                 "kind": [
@@ -3561,6 +3666,34 @@
                 "type": "\"Equity:Rounding\""
               },
               {
+                "declaration": "export interface RpcEvent { /** `<toid>-<event index>`; the toid contains the ledger sequence. */ id: string; type: 'contract' | 'system'; ledger: number; ledgerClosedAt: string; contractId: string; txHash: string; transactionIndex: number; operationIndex: number; /** Base64 XDR ScVals. */ topic: string[]; /** Base64 XDR ScVal carrying the event data. */ value: string; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "RpcEvent"
+              },
+              {
+                "declaration": "export interface RpcSourceContext { /** Stellar network passphrase, recorded on every movement. */ network: string; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "RpcSourceContext"
+              },
+              {
+                "kind": [
+                  "class"
+                ],
+                "name": "RpcTokenEventsSource",
+                "type": "typeof RpcTokenEventsSource"
+              },
+              {
+                "declaration": "export interface RpcTokenEventsSourceOptions extends RpcSourceContext { /** An RPC client, which may be a FakeRpc backed by recorded fixtures. */ client: StellarRpcLike; /** Watched token contracts. No more than 25. */ tokens: readonly TokenConfig[]; /** Source name recorded on movements. Default: `rpc`. */ source?: string; /** Warnings for skipped SAC events and other non-fatal conditions. */ onWarning?: (message: string) => void; /** Fail if more than this many tokens are watched. Default: 25. */ maxTokens?: number; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "RpcTokenEventsSourceOptions"
+              },
+              {
                 "kind": [
                   "function"
                 ],
@@ -3652,6 +3785,13 @@
                 "name": "SchemaVersion"
               },
               {
+                "kind": [
+                  "class"
+                ],
+                "name": "ScValDecodeError",
+                "type": "typeof ScValDecodeError"
+              },
+              {
                 "declaration": "export type Severity = 'error' | 'warning';",
                 "kind": [
                   "type"
@@ -3714,6 +3854,34 @@
                   "interface"
                 ],
                 "name": "SourceGap"
+              },
+              {
+                "kind": [
+                  "class"
+                ],
+                "name": "StellarRpcClient",
+                "type": "typeof StellarRpcClient"
+              },
+              {
+                "declaration": "export interface StellarRpcClientOptions { /** JSON-RPC endpoint URL. */ url: string; /** Request timeout in milliseconds. Default: 30 000. */ timeoutMs?: number; /** Maximum retry attempts on 429 / 5xx. Default: 3. */ maxRetries?: number; /** Inject a fetch implementation (testkits and custom transports). */ fetch?: typeof globalThis.fetch; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "StellarRpcClientOptions"
+              },
+              {
+                "kind": [
+                  "class"
+                ],
+                "name": "StellarRpcError",
+                "type": "typeof StellarRpcError"
+              },
+              {
+                "declaration": "export interface StellarRpcLike { getHealth(): Promise<GetHealthResult>; getEvents(params: GetEventsParams): Promise<GetEventsResult>; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "StellarRpcLike"
               },
               {
                 "declaration": "export interface Store extends StoreReader { /** * Run `fn` in a transaction. Commits if it resolves, rolls back everything * it wrote if it throws, and rethrows. The `tx` handle is dead once `fn` * settles. Do not nest transactions. A SQL store may rerun `fn` after a * deadlock, so callbacks must not perform irreversible external effects. */ transaction<T>(fn: (tx: StoreTx) => Promise<T>): Promise<T>; close(): Promise<void>; exportListBatches(tenantId: string): Promise<readonly ExportBatch[]>; exportGetMark(tenantId: string, destination: string): Promise<string | null>; exportSetMark(tenantId: string, destination: string, lastSeq: number): Promise<void>; exportListBatches(tenantId: string): Promise<readonly ExportBatch[]>; accrualGetMode(tenantId: string): Promise<boolean>; postAccrualExpectation(expectationId: string, tenantId: string, direction: Direction, amount: Money, reference: string): Promise<void>; }",
@@ -3870,6 +4038,13 @@
                   "interface"
                 ],
                 "name": "SyncUntilCaughtUpReport"
+              },
+              {
+                "declaration": "export interface TokenConfig { /** C... contract id. */ id: string; /** Token decimals, used to turn the i128's smallest units into exact `Money`. */ decimals: number; /** Optional ledger floor; RPC retention is used when absent. */ historyStartLedger?: number; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "TokenConfig"
               },
               {
                 "kind": [

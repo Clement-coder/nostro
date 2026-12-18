@@ -5,6 +5,14 @@ before 1.0, a minor version may change the API.
 
 ## Unreleased
 
+- **Stellar RPC source for SEP-41 token movements.** `RpcTokenEventsSource` reads `getEvents` from
+  a Stellar RPC endpoint, decodes base64 XDR without a new runtime dependency, and normalises
+  `transfer`, `mint`, `burn` and `clawback` events into the same `Movement` records as Horizon. It is
+  reusable across accounts, refuses more than 25 tokens (five contracts per filter, five filters per
+  request), skips SAC/SEP-11 asset events that Horizon already records, and fails closed on an
+  unreadable value. `StellarRpcClient`, `FakeRpc`, the `scval` helpers and the normaliser are public.
+  `nostro sync` and `nostro serve` take `--rpc <url>` and repeatable `--token C...:<decimals>`
+  (environment: `NOSTRO_RPC_URL`, `NOSTRO_TOKENS`). Recorded testnet fixtures live in `fixtures/rpc/`.
 - **Public API contract reports.** `contracts/` tracks deterministic reports for published package
   TypeScript entrypoints (including core subpaths), the server OpenAPI document, webhook event/payload
   shapes, and CLI commands/options/JSON error envelope. `pnpm contracts:generate` regenerates and
