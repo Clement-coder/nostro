@@ -17,9 +17,10 @@ import {
   STORE_CONTRACT_VERSION,
   SchemaChecksumError,
   SchemaVersionError,
+  TENANT_DELETE_ORDER,
   doctor,
 } from '@nostro-labs/nostro'
-import { describeStoreConformance, describeStoreProperties } from '@nostro-labs/store-conformance'
+import { describeStoreConformance, describeStoreProperties, describeTenantAdminConformance } from '@nostro-labs/store-conformance'
 import { SqliteStore, registerJournalFunctions } from '../src/index.js'
 import { MIGRATIONS, SCHEMA_LISTS } from '../src/schema.js'
 
@@ -36,6 +37,7 @@ async function freshStore(filename = freshFile()): Promise<SqliteStore> {
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 describeStoreConformance('SqliteStore', () => freshStore(), { contractVersion: STORE_CONTRACT_VERSION })
+describeTenantAdminConformance('SqliteStore', () => freshStore(), { contractVersion: STORE_CONTRACT_VERSION })
 describeStoreProperties(
   'SqliteStore',
   async (now) => {
@@ -483,4 +485,130 @@ describe('SqliteStore', () => {
     expect([...SCHEMA_LISTS.journalEntryKinds]).toEqual([...JOURNAL_ENTRY_KINDS])
     expect([...SCHEMA_LISTS.eventTypes]).toEqual([...EVENT_TYPES])
   })
+
+  it('covers every table with a tenant_id column during tenant removal', async () => {
+    const filename = freshFile()
+    const store = await freshStore(filename)
+    await store.close()
+
+    const db = new Database(filename, { readonly: true })
+    try {
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .all() as { name: string }[]
+      const withTenantId = tables
+        .map((t) => t.name)
+        .filter((name) =>
+          (db.pragma(`table_info("${name}")`) as { name: string }[]).some((c) => c.name === 'tenant_id'),
+        )
+      const covered = new Set<string>(TENANT_DELETE_ORDER)
+      const missing = withTenantId.filter((name) => !covered.has(name))
+      expect(missing).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('keeps append-only delete triggers enforced after removal and rolls back half-way failures', async () => {
+    const filename = freshFile()
+    const store = await freshStore(filename)
+    const acct = `G${'A'.repeat(55)}`
+    const acct2 = `G${'B'.repeat(55)}`
+    for (const [t, a] of [['leaving', acct], ['staying', acct2]] as const) {
+      const { inserted } = await store.transaction((tx) =>
+        tx.insertMovements([
+          {
+            tenantId: t,
+            network: 'testnet',
+            source: 'horizon',
+            externalId: `${t}-1`,
+            account: a,
+            direction: 'credit',
+            kind: 'transfer',
+            amount: Money.parse('10', NATIVE),
+            ledger: 1,
+            occurredAt: new Date('2026-10-05T00:00:00Z'),
+          },
+        ]),
+      )
+      await store.transaction((tx) =>
+        tx.postJournalEntry({
+          tenantId: t,
+          movementId: inserted[0]!.id,
+          postingNo: 1,
+          kind: 'initial',
+          description: `init ${t}`,
+          lines: [
+            { account: 'cash', role: 'cash', side: 'debit', amount: inserted[0]!.amount },
+            { account: 'unapplied', role: 'unapplied', side: 'credit', amount: inserted[0]!.amount },
+          ],
+        }),
+      )
+    }
+
+    // Half-way failure leaves the tenant completely intact.
+    const raw = rawDatabase(filename)
+    raw.exec(`CREATE TRIGGER fail_mid_removal BEFORE DELETE ON movements BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;`)
+    await expect(store.removeTenant({ tenantId: 'leaving', actor: 'op', reason: 'test' })).rejects.toThrow(/simulated failure/)
+    raw.exec('DROP TRIGGER fail_mid_removal')
+    expect(await store.listJournalEntries({ tenantId: 'leaving' })).toHaveLength(1)
+    expect(await store.listMovements({ tenantId: 'leaving' })).toHaveLength(1)
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM tenant_removals').get()).toEqual({ n: 0 })
+
+    // Normal removal succeeds and writes one audit row with no payment data.
+    const record = await store.removeTenant({ tenantId: 'leaving', actor: 'alice', reason: 'contract ended' })
+    const audit = raw.prepare('SELECT * FROM tenant_removals WHERE id = ?').get(record.id) as Record<string, unknown>
+    expect(audit.removed_tenant_id).toBe('leaving')
+    expect(audit.actor).toBe('alice')
+    expect(audit.reason).toBe('contract ended')
+    expect(JSON.parse(String(audit.row_counts)).movements).toBe(1)
+
+    // Raw DELETE on journal and events is still refused after removal.
+    expect(() => raw.prepare("DELETE FROM journal_lines WHERE tenant_id = 'staying'").run()).toThrow(/append-only/)
+    expect(() => raw.prepare("DELETE FROM journal_entries WHERE tenant_id = 'staying'").run()).toThrow(/append-only/)
+    expect(() => raw.prepare("DELETE FROM events WHERE tenant_id = 'staying'").run()).toThrow(/append-only/)
+    raw.close()
+    await store.close()
+  })
+
+  it('removes a tenant with 50,000 movements while another tenant writes', async () => {
+    const filename = freshFile()
+    const store = await freshStore(filename)
+    const raw = new Database(filename)
+    const acct = `G${'A'.repeat(55)}`
+    const now = Date.now()
+    const insert = raw.prepare(
+      `INSERT INTO movements (id, tenant_id, network, source, external_id, revision, account, direction, kind, asset, decimals, amount, ledger, occurred_at, enrichment, disposition, created_at)
+       VALUES (?, 'big', 'testnet', 'horizon', ?, 1, ?, 'credit', 'transfer', 'native', 7, '10000000', 1, ?, 'complete', 'pending', ?)`,
+    )
+    raw.transaction(() => {
+      for (let i = 0; i < 50_000; i++) insert.run(`big-${i}`, `ext-${i}`, acct, now, now)
+    })()
+    raw.close()
+
+    const [removed, wrote] = await Promise.all([
+      store.removeTenant({ tenantId: 'big', actor: 'op', reason: 'offboard' }),
+      store.transaction((tx) =>
+        tx.insertMovements([
+          {
+            tenantId: 'other',
+            network: 'testnet',
+            source: 'horizon',
+            externalId: 'other-1',
+            account: `G${'B'.repeat(55)}`,
+            direction: 'credit',
+            kind: 'transfer',
+            amount: Money.parse('5', NATIVE),
+            ledger: 1,
+            occurredAt: new Date(now),
+          },
+        ]),
+      ),
+    ])
+    expect(removed.counts.movements).toBe(50_000)
+    expect(wrote.inserted).toHaveLength(1)
+    expect(await store.listMovements({ tenantId: 'big' })).toEqual([])
+    expect(await store.listMovements({ tenantId: 'other' })).toHaveLength(1)
+    await store.close()
+  }, 30_000)
 })

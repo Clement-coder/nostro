@@ -655,6 +655,54 @@ export const MIGRATIONS: readonly ((s: string) => readonly string[])[] = [
   (s) => [
     `ALTER TABLE ${s}.migrations ADD COLUMN checksum VARCHAR(64)`,
   ],
+  // Tenant removal audit log and tenant-scoped delete guards on append-only tables.
+  (s) => [
+    `CREATE TABLE IF NOT EXISTS ${s}.tenant_removals (
+       id                ${T} PRIMARY KEY,
+       removed_tenant_id ${T} NOT NULL,
+       removed_at        ${TIME} NOT NULL,
+       actor             TEXT NOT NULL,
+       reason            TEXT NOT NULL,
+       row_counts        LONGTEXT NOT NULL
+     )${ENGINE}`,
+    `CREATE INDEX tenant_removals_tenant ON ${s}.tenant_removals (removed_tenant_id, removed_at)`,
+    `DROP TRIGGER IF EXISTS ${s}.journal_entries_append_only_d`,
+    `CREATE TRIGGER journal_entries_append_only_d BEFORE DELETE ON ${s}.journal_entries
+       FOR EACH ROW BEGIN
+         IF COALESCE(@nostro_tenant_removal, '') = '' OR @nostro_tenant_removal <> OLD.tenant_id THEN
+           SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'the journal is append-only';
+         END IF;
+       END`,
+    `DROP TRIGGER IF EXISTS ${s}.journal_lines_append_only_d`,
+    `CREATE TRIGGER journal_lines_append_only_d BEFORE DELETE ON ${s}.journal_lines
+       FOR EACH ROW BEGIN
+         IF COALESCE(@nostro_tenant_removal, '') = '' OR @nostro_tenant_removal <> OLD.tenant_id THEN
+           SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'the journal is append-only';
+         END IF;
+       END`,
+    `DROP TRIGGER IF EXISTS ${s}.journal_period_actions_append_only_d`,
+    `CREATE TRIGGER journal_period_actions_append_only_d BEFORE DELETE ON ${s}.journal_period_actions
+       FOR EACH ROW BEGIN
+         IF COALESCE(@nostro_tenant_removal, '') = '' OR @nostro_tenant_removal <> OLD.tenant_id THEN
+           SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'journal period actions are append-only';
+         END IF;
+       END`,
+    `DROP TRIGGER IF EXISTS ${s}.refund_links_append_only_d`,
+    `CREATE TRIGGER refund_links_append_only_d BEFORE DELETE ON ${s}.refund_links
+       FOR EACH ROW BEGIN
+         IF COALESCE(@nostro_tenant_removal, '') = '' OR @nostro_tenant_removal <> OLD.tenant_id THEN
+           SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'the journal is append-only';
+         END IF;
+       END`,
+    `DROP TRIGGER IF EXISTS ${s}.events_append_only_d`,
+    `CREATE TRIGGER events_append_only_d BEFORE DELETE ON ${s}.events
+       FOR EACH ROW BEGIN
+         IF COALESCE(@nostro_event_prune, 'off') <> 'on'
+            AND (COALESCE(@nostro_tenant_removal, '') = '' OR @nostro_tenant_removal <> OLD.tenant_id) THEN
+           SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'the event log is append-only';
+         END IF;
+       END`,
+  ],
 ]
 
 export const SCHEMA_LISTS = {

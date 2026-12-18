@@ -86,6 +86,15 @@ import type {
   MovementValuation,
   NewMovementValuation,
   ValuationQuery,
+  RemoveTenantInput,
+  TenantAdminStore,
+  TenantRemovalRecord,
+  TenantSummary,
+} from '@nostro-labs/nostro'
+import {
+  TENANT_DELETE_ORDER,
+  assertNoRemovalBlockers,
+  validateRemoveTenantInput,
 } from '@nostro-labs/nostro'
 import {
   refundParts,
@@ -195,7 +204,7 @@ export interface TenantScopedStore {
 
 type Run = <R extends QueryResultRow>(sql: string, params?: readonly unknown[]) => Promise<R[]>
 
-const tenantlessMethods = new Set(['findApiKeyByDigest', 'revokeApiKey', 'recordApiKeyUse', 'migrate', 'schemaVersion', 'checkSchema', 'close', 'transaction', 'forTenant'])
+const tenantlessMethods = new Set(['findApiKeyByDigest', 'revokeApiKey', 'recordApiKeyUse', 'migrate', 'schemaVersion', 'checkSchema', 'close', 'transaction', 'forTenant', 'listTenants'])
 
 function tenantOf(method: string, args: readonly unknown[]): string | undefined {
   if (tenantlessMethods.has(method)) return undefined
@@ -1997,7 +2006,7 @@ class PgTx extends PgReader implements StoreTx {
   }
 }
 
-export class PostgresStore extends PgReader implements MigratableStore, LoadableStore {
+export class PostgresStore extends PgReader implements MigratableStore, LoadableStore, TenantAdminStore {
 
 
 
@@ -2537,6 +2546,149 @@ export class PostgresStore extends PgReader implements MigratableStore, Loadable
       await verifyLoadedMovements(tx, tenantId)
       return counts
     })
+  }
+
+  async listTenants(): Promise<TenantSummary[]> {
+    const s = this.s
+    const rows = await this.keyLookup.run(true, () =>
+      this.run<{
+        tenant_id: string
+        movements: string | number
+        journal_entries: string | number
+        open_exceptions: string | number
+        first_at: Date | string | null
+        last_at: Date | string | null
+      }>(`
+        SELECT
+          tenant_id,
+          SUM(movements) AS movements,
+          SUM(journal_entries) AS journal_entries,
+          SUM(open_exceptions) AS open_exceptions,
+          MIN(first_at) AS first_at,
+          MAX(last_at) AS last_at
+        FROM (
+          SELECT tenant_id, COUNT(*)::bigint AS movements, 0::bigint AS journal_entries, 0::bigint AS open_exceptions, MIN(created_at) AS first_at, MAX(created_at) AS last_at FROM ${s}.movements GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, COUNT(*)::bigint, 0::bigint, MIN(posted_at), MAX(posted_at) FROM ${s}.journal_entries GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END)::bigint, MIN(opened_at), MAX(COALESCE(resolved_at, opened_at)) FROM ${s}.exceptions GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(created_at), MAX(updated_at) FROM ${s}.expectations GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(created_at), MAX(created_at) FROM ${s}.allocations GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(decided_at), MAX(decided_at) FROM ${s}.decisions GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(created_at), MAX(created_at) FROM ${s}.events GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(created_at), MAX(updated_at) FROM ${s}.schedules GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(created_at), MAX(created_at) FROM ${s}.journal_period_actions GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(created_at), MAX(created_at) FROM ${s}.refund_links GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(created_at), MAX(created_at) FROM ${s}.internal_transfer_links GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(valued_at), MAX(valued_at) FROM ${s}.movement_valuations GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(created_at), MAX(created_at) FROM ${s}.account_openings GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(created_at), MAX(created_at) FROM ${s}.entities GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(created_at), MAX(created_at) FROM ${s}.account_entities GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(created_at), MAX(created_at) FROM ${s}.api_keys GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(added_at), MAX(added_at) FROM ${s}.watched_accounts GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(last_attempt_at), MAX(last_attempt_at) FROM ${s}.sync_state GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(attempt_at), MAX(attempt_at) FROM ${s}.webhook_delivery_attempts GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(at), MAX(at) FROM ${s}.webhook_rewinds GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(created_at), MAX(created_at) FROM ${s}.export_batches GROUP BY tenant_id
+          UNION ALL SELECT tenant_id, 0::bigint, 0::bigint, 0::bigint, MIN(last_exported_at), MAX(last_exported_at) FROM ${s}.exports GROUP BY tenant_id
+          UNION ALL SELECT DISTINCT tenant_id, 0::bigint, 0::bigint, 0::bigint, NULL::timestamptz, NULL::timestamptz FROM ${s}.cursors
+          UNION ALL SELECT DISTINCT tenant_id, 0::bigint, 0::bigint, 0::bigint, NULL::timestamptz, NULL::timestamptz FROM ${s}.expectation_reference_index
+          UNION ALL SELECT DISTINCT tenant_id, 0::bigint, 0::bigint, 0::bigint, NULL::timestamptz, NULL::timestamptz FROM ${s}.accrual_modes
+          UNION ALL SELECT DISTINCT tenant_id, 0::bigint, 0::bigint, 0::bigint, NULL::timestamptz, NULL::timestamptz FROM ${s}.event_prune_state
+        ) t
+        GROUP BY tenant_id
+        ORDER BY tenant_id
+      `),
+    )
+    const toDateOrNull = (v: Date | string | null): Date | null => (v === null ? null : v instanceof Date ? v : new Date(v))
+    return rows.map((r) => ({
+      tenantId: r.tenant_id,
+      movements: Number(r.movements),
+      journalEntries: Number(r.journal_entries),
+      openExceptions: Number(r.open_exceptions),
+      firstActivity: toDateOrNull(r.first_at),
+      lastActivity: toDateOrNull(r.last_at),
+    }))
+  }
+
+  async removeTenant(input: RemoveTenantInput): Promise<TenantRemovalRecord> {
+    validateRemoveTenantInput(input)
+    const { tenantId, actor, reason, dryRun } = input
+    const client = await this.pool.connect()
+    let broken: Error | undefined
+    try {
+      await client.query(dryRun ? 'BEGIN READ ONLY' : 'BEGIN')
+      if (this.rls !== undefined) {
+        await client.query('SELECT set_config($1, $2, true)', [this.rlsSetting, tenantId])
+      }
+      if (!dryRun) {
+        // Take the same per-tenant advisory locks other writers use so this
+        // tenant cannot race its own removal while other tenants write freely.
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`nostro:events:${this.s}:${tenantId}`])
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`nostro:journal-period:${this.s}:${tenantId}`])
+      }
+
+      const watchedRows = (
+        await client.query<{ account: string }>(
+          `SELECT account FROM ${this.s}.watched_accounts WHERE tenant_id = $1 ORDER BY account`,
+          [tenantId],
+        )
+      ).rows
+      const activeKeyRows = (
+        await client.query<{ id: string; label: string }>(
+          `SELECT id, label FROM ${this.s}.api_keys WHERE tenant_id = $1 AND revoked_at IS NULL ORDER BY id`,
+          [tenantId],
+        )
+      ).rows
+      const blockers = {
+        watchedAccounts: watchedRows.map((r) => r.account),
+        activeApiKeys: activeKeyRows.map((r) => ({ id: r.id, label: r.label })),
+      }
+
+      const counts: Record<string, number> = {}
+      if (dryRun) {
+        for (const table of TENANT_DELETE_ORDER) {
+          const { rows } = await client.query<{ n: string | number }>(
+            `SELECT COUNT(*)::bigint AS n FROM ${this.s}.${table} WHERE tenant_id = $1`,
+            [tenantId],
+          )
+          counts[table] = Number(rows[0]!.n)
+        }
+        await client.query('COMMIT')
+        return {
+          id: this.ids(),
+          tenantId,
+          removedAt: this.now(),
+          actor,
+          reason,
+          counts,
+          blockers,
+        }
+      }
+
+      assertNoRemovalBlockers(tenantId, blockers)
+
+      await client.query("SELECT set_config('nostro.tenant_removal', $1, true)", [tenantId])
+      for (const table of TENANT_DELETE_ORDER) {
+        const result = await client.query(`DELETE FROM ${this.s}.${table} WHERE tenant_id = $1`, [tenantId])
+        counts[table] = result.rowCount ?? 0
+      }
+
+      const id = this.ids()
+      const removedAt = this.now()
+      await client.query(
+        `INSERT INTO ${this.s}.tenant_removals (id, removed_tenant_id, removed_at, actor, reason, row_counts)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+        [id, tenantId, removedAt, actor, reason, JSON.stringify(counts)],
+      )
+      await client.query('COMMIT')
+      return { id, tenantId, removedAt, actor, reason, counts }
+    } catch (err) {
+      await client.query('ROLLBACK').catch((rollbackError: unknown) => {
+        broken = rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError))
+      })
+      throw err
+    } finally {
+      client.release(broken)
+    }
   }
 
   async close(): Promise<void> {

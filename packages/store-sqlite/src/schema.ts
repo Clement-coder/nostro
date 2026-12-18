@@ -908,6 +908,43 @@ PRIMARY KEY (tenant_id, destination)
       applied_at INTEGER NOT NULL
     );
   `,
+  // Tenant removal audit log and tenant-scoped delete guards on append-only tables.
+  `
+    CREATE TABLE IF NOT EXISTS tenant_removals (
+      id                TEXT PRIMARY KEY,
+      removed_tenant_id TEXT NOT NULL,
+      removed_at        INTEGER NOT NULL,
+      actor             TEXT NOT NULL,
+      reason            TEXT NOT NULL,
+      row_counts        TEXT NOT NULL CHECK (json_valid(row_counts))
+    );
+    CREATE INDEX IF NOT EXISTS tenant_removals_tenant ON tenant_removals (removed_tenant_id, removed_at);
+
+    DROP TRIGGER IF EXISTS journal_entries_no_delete;
+    CREATE TRIGGER journal_entries_no_delete BEFORE DELETE ON journal_entries
+      WHEN nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'the journal is append-only'); END;
+
+    DROP TRIGGER IF EXISTS journal_lines_no_delete;
+    CREATE TRIGGER journal_lines_no_delete BEFORE DELETE ON journal_lines
+      WHEN nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'the journal is append-only'); END;
+
+    DROP TRIGGER IF EXISTS journal_period_actions_no_delete;
+    CREATE TRIGGER journal_period_actions_no_delete BEFORE DELETE ON journal_period_actions
+      WHEN nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'journal period actions are append-only'); END;
+
+    DROP TRIGGER IF EXISTS refund_links_no_delete;
+    CREATE TRIGGER refund_links_no_delete BEFORE DELETE ON refund_links
+      WHEN nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'the journal is append-only'); END;
+
+    DROP TRIGGER IF EXISTS events_no_delete;
+    CREATE TRIGGER events_no_delete BEFORE DELETE ON events
+      WHEN nostro_event_prune_allowed() = 0 AND nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'the event log is append-only'); END;
+  `,
 ]
 
 export const SCHEMA_LISTS = {

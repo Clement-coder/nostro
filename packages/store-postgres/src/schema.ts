@@ -875,6 +875,47 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
   (s) => `
     ALTER TABLE ${s}.migrations ADD COLUMN IF NOT EXISTS checksum text;
   `,
+  // Tenant removal audit log and tenant-scoped delete guards on append-only tables.
+  (s) => `
+    CREATE TABLE IF NOT EXISTS ${s}.tenant_removals (
+      id                text PRIMARY KEY,
+      removed_tenant_id text NOT NULL,
+      removed_at        timestamptz NOT NULL,
+      actor             text NOT NULL,
+      reason            text NOT NULL,
+      row_counts        jsonb NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS tenant_removals_tenant ON ${s}.tenant_removals (removed_tenant_id, removed_at);
+
+    CREATE OR REPLACE FUNCTION ${s}.journal_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'DELETE' AND TG_LEVEL = 'ROW'
+         AND NULLIF(current_setting('nostro.tenant_removal', true), '') = OLD.tenant_id THEN
+        RETURN OLD;
+      END IF;
+      RAISE EXCEPTION 'the journal is append-only' USING ERRCODE = 'check_violation';
+    END $$;
+
+    CREATE OR REPLACE FUNCTION ${s}.journal_period_actions_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'DELETE' AND TG_LEVEL = 'ROW'
+         AND NULLIF(current_setting('nostro.tenant_removal', true), '') = OLD.tenant_id THEN
+        RETURN OLD;
+      END IF;
+      RAISE EXCEPTION 'journal period actions are append-only' USING ERRCODE = 'check_violation';
+    END $$;
+
+    CREATE OR REPLACE FUNCTION ${s}.events_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'DELETE' AND TG_LEVEL = 'ROW' AND (
+           current_setting('nostro.event_prune', true) = 'on'
+           OR NULLIF(current_setting('nostro.tenant_removal', true), '') = OLD.tenant_id
+         ) THEN
+        RETURN OLD;
+      END IF;
+      RAISE EXCEPTION 'the event log is append-only' USING ERRCODE = 'check_violation';
+    END $$;
+  `,
 ]
 
 export const SCHEMA_LISTS = {

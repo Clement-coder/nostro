@@ -72,6 +72,15 @@ import type {
   MovementValuation,
   NewMovementValuation,
   ValuationQuery,
+  RemoveTenantInput,
+  TenantAdminStore,
+  TenantRemovalRecord,
+  TenantSummary,
+} from '@nostro-labs/nostro'
+import {
+  TENANT_DELETE_ORDER,
+  assertNoRemovalBlockers,
+  validateRemoveTenantInput,
 } from '@nostro-labs/nostro'
 import {
   refundParts,
@@ -1943,7 +1952,7 @@ class MysqlTx extends MysqlReader implements StoreTx {
   }
 }
 
-export class MysqlStore extends MysqlReader implements MigratableStore, LoadableStore {
+export class MysqlStore extends MysqlReader implements MigratableStore, LoadableStore, TenantAdminStore {
   private readonly pool: Pool
   private readonly ownsPool: boolean
   private readonly database: string
@@ -2410,6 +2419,153 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
       await verifyLoadedMovements(tx, tenantId)
       return counts
     })
+  }
+
+  async listTenants(): Promise<TenantSummary[]> {
+    const s = this.s
+    const rows = await this.run<{
+      tenant_id: string
+      movements: string | number
+      journal_entries: string | number
+      open_exceptions: string | number
+      first_at: Date | string | null
+      last_at: Date | string | null
+    }>(`
+      SELECT
+        tenant_id,
+        SUM(movements) AS movements,
+        SUM(journal_entries) AS journal_entries,
+        SUM(open_exceptions) AS open_exceptions,
+        MIN(first_at) AS first_at,
+        MAX(last_at) AS last_at
+      FROM (
+        SELECT tenant_id, COUNT(*) AS movements, 0 AS journal_entries, 0 AS open_exceptions, MIN(created_at) AS first_at, MAX(created_at) AS last_at FROM ${s}.movements GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, COUNT(*), 0, MIN(posted_at), MAX(posted_at) FROM ${s}.journal_entries GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END), MIN(opened_at), MAX(COALESCE(resolved_at, opened_at)) FROM ${s}.exceptions GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(updated_at) FROM ${s}.expectations GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.allocations GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(decided_at), MAX(decided_at) FROM ${s}.decisions GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.events GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(updated_at) FROM ${s}.schedules GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.journal_period_actions GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.refund_links GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.internal_transfer_links GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(valued_at), MAX(valued_at) FROM ${s}.movement_valuations GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.account_openings GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.entities GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.account_entities GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.api_keys GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(added_at), MAX(added_at) FROM ${s}.watched_accounts GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(last_attempt_at), MAX(last_attempt_at) FROM ${s}.sync_state GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(attempt_at), MAX(attempt_at) FROM ${s}.webhook_delivery_attempts GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(at), MAX(at) FROM ${s}.webhook_rewinds GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.export_batches GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(last_exported_at), MAX(last_exported_at) FROM ${s}.exports GROUP BY tenant_id
+        UNION ALL SELECT DISTINCT tenant_id, 0, 0, 0, NULL, NULL FROM ${s}.cursors
+        UNION ALL SELECT DISTINCT tenant_id, 0, 0, 0, NULL, NULL FROM ${s}.expectation_reference_index
+        UNION ALL SELECT DISTINCT tenant_id, 0, 0, 0, NULL, NULL FROM ${s}.accrual_modes
+        UNION ALL SELECT DISTINCT tenant_id, 0, 0, 0, NULL, NULL FROM ${s}.event_prune_state
+      ) t
+      GROUP BY tenant_id
+      ORDER BY tenant_id
+    `)
+    const toDateOrNull = (v: Date | string | null): Date | null => (v === null ? null : v instanceof Date ? v : new Date(v))
+    return rows.map((r) => ({
+      tenantId: String(r.tenant_id),
+      movements: Number(r.movements),
+      journalEntries: Number(r.journal_entries),
+      openExceptions: Number(r.open_exceptions),
+      firstActivity: toDateOrNull(r.first_at),
+      lastActivity: toDateOrNull(r.last_at),
+    }))
+  }
+
+  async removeTenant(input: RemoveTenantInput): Promise<TenantRemovalRecord> {
+    validateRemoveTenantInput(input)
+    const { tenantId, actor, reason, dryRun } = input
+    const conn = await this.pool.getConnection()
+    let broken: Error | undefined
+    try {
+      await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      await conn.query('START TRANSACTION')
+      if (!dryRun) {
+        const lockKeys = [
+          `nostro:events:${this.s}:${tenantId}`,
+          `nostro:journal-period:${this.s}:${tenantId}`,
+        ]
+        for (const k of lockKeys) {
+          await conn.query(`INSERT IGNORE INTO ${this.s}.event_locks (lock_key) VALUES (?)`, [k])
+          await conn.query(`SELECT lock_key FROM ${this.s}.event_locks WHERE lock_key = ? FOR UPDATE`, [k])
+        }
+      }
+
+      const [watchedRows] = await conn.query<RowDataPacket[]>(
+        `SELECT account FROM ${this.s}.watched_accounts WHERE tenant_id = ? ORDER BY account`,
+        [tenantId],
+      )
+      const [activeKeyRows] = await conn.query<RowDataPacket[]>(
+        `SELECT id, label FROM ${this.s}.api_keys WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY id`,
+        [tenantId],
+      )
+      const blockers = {
+        watchedAccounts: watchedRows.map((r) => String(r.account)),
+        activeApiKeys: activeKeyRows.map((r) => ({ id: String(r.id), label: String(r.label) })),
+      }
+
+      const counts: Record<string, number> = {}
+      if (dryRun) {
+        for (const table of TENANT_DELETE_ORDER) {
+          const [rows] = await conn.query<RowDataPacket[]>(
+            `SELECT COUNT(*) AS n FROM ${this.s}.${table} WHERE tenant_id = ?`,
+            [tenantId],
+          )
+          counts[table] = Number(rows[0]!.n)
+        }
+        await conn.query('COMMIT')
+        return {
+          id: this.ids(),
+          tenantId,
+          removedAt: this.now(),
+          actor,
+          reason,
+          counts,
+          blockers,
+        }
+      }
+
+      assertNoRemovalBlockers(tenantId, blockers)
+
+      await conn.query('SET @nostro_tenant_removal = ?', [tenantId])
+      try {
+        for (const table of TENANT_DELETE_ORDER) {
+          const [res] = await conn.query<ResultSetHeader>(
+            `DELETE FROM ${this.s}.${table} WHERE tenant_id = ?`,
+            [tenantId],
+          )
+          counts[table] = res.affectedRows
+        }
+      } finally {
+        await conn.query('SET @nostro_tenant_removal = NULL').catch(() => undefined)
+      }
+
+      const id = this.ids()
+      const removedAt = this.now()
+      await conn.query(
+        `INSERT INTO ${this.s}.tenant_removals (id, removed_tenant_id, removed_at, actor, reason, row_counts)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [id, tenantId, removedAt, actor, reason, JSON.stringify(counts)],
+      )
+      await conn.query('COMMIT')
+      return { id, tenantId, removedAt, actor, reason, counts }
+    } catch (err) {
+      await conn.query('ROLLBACK').catch((rollbackError: unknown) => {
+        broken = rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError))
+      })
+      throw err
+    } finally {
+      if (broken === undefined) conn.release()
+      else conn.destroy()
+    }
   }
 
   async close(): Promise<void> {

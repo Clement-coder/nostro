@@ -88,6 +88,15 @@ import type {
   NewMovementValuation,
   OpeningBalance,
   ValuationQuery,
+  RemoveTenantInput,
+  TenantAdminStore,
+  TenantRemovalRecord,
+  TenantSummary,
+} from '@nostro-labs/nostro'
+import {
+  TENANT_DELETE_ORDER,
+  assertNoRemovalBlockers,
+  validateRemoveTenantInput,
 } from '@nostro-labs/nostro'
 import {
   refundParts,
@@ -1722,8 +1731,9 @@ class SqliteTx extends SqliteReader implements StoreTx {
 /** The migration that enforces the journal rules in the database. */
 const JOURNAL_RULES_MIGRATION = 20
 
-export class SqliteStore extends SqliteReader implements MigratableStore, LoadableStore {
+export class SqliteStore extends SqliteReader implements MigratableStore, LoadableStore, TenantAdminStore {
   private eventPruneAuthorized = false
+  private tenantRemovalId: string | null = null
 
 
   private batchRow(r: Row): ExportBatch {
@@ -1796,11 +1806,17 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
     writer.pragma('foreign_keys = ON')
     registerJournalFunctions(writer)
     writer.function('nostro_event_prune_allowed', () => Number(this.eventPruneAuthorized))
+    writer.function('nostro_tenant_removal_allowed', (t: unknown) =>
+      Number(typeof t === 'string' && this.tenantRemovalId !== null && t === this.tenantRemovalId),
+    )
     const reader = new Database(filename, { readonly: true, timeout: busy })
     super(() => reader)
     // Pruning deletes through the reader connection, so the append-only
     // trigger needs the same authorisation function registered there.
     reader.function('nostro_event_prune_allowed', () => Number(this.eventPruneAuthorized))
+    reader.function('nostro_tenant_removal_allowed', (t: unknown) =>
+      Number(typeof t === 'string' && this.tenantRemovalId !== null && t === this.tenantRemovalId),
+    )
     this.writer = writer
     this.reader = reader
     this.ids = options.ids ?? randomUUID
@@ -1953,6 +1969,7 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
       fresh.pragma('foreign_keys = ON')
       registerJournalFunctions(fresh)
       fresh.function('nostro_event_prune_allowed', () => 0)
+      fresh.function('nostro_tenant_removal_allowed', () => 0)
       for (let v = 1; v <= MIGRATIONS.length; v++) {
         fresh.exec(MIGRATIONS[v - 1]!)
         fresh.pragma(`user_version = ${v}`)
@@ -2179,6 +2196,115 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
 
       await verifyLoadedMovements(tx, tenantId)
       return counts
+    })
+  }
+
+  async listTenants(): Promise<TenantSummary[]> {
+    const rows = this.reader.prepare(`
+      SELECT
+        tenant_id,
+        SUM(movements) AS movements,
+        SUM(journal_entries) AS journal_entries,
+        SUM(open_exceptions) AS open_exceptions,
+        MIN(first_at) AS first_at,
+        MAX(last_at) AS last_at
+      FROM (
+        SELECT tenant_id, COUNT(*) AS movements, 0 AS journal_entries, 0 AS open_exceptions, MIN(created_at) AS first_at, MAX(created_at) AS last_at FROM movements GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, COUNT(*), 0, MIN(posted_at), MAX(posted_at) FROM journal_entries GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END), MIN(opened_at), MAX(COALESCE(resolved_at, opened_at)) FROM exceptions GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(updated_at) FROM expectations GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM allocations GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(decided_at), MAX(decided_at) FROM decisions GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM events GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(updated_at) FROM schedules GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM journal_period_actions GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM refund_links GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM internal_transfer_links GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(valued_at), MAX(valued_at) FROM movement_valuations GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM account_openings GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM entities GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM account_entities GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM api_keys GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(added_at), MAX(added_at) FROM watched_accounts GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(last_attempt_at), MAX(last_attempt_at) FROM sync_state GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(attempt_at), MAX(attempt_at) FROM webhook_delivery_attempts GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(at), MAX(at) FROM webhook_rewinds GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM export_batches GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(CASE WHEN last_exported_at < 100000000000 THEN last_exported_at * 1000 ELSE last_exported_at END), MAX(CASE WHEN last_exported_at < 100000000000 THEN last_exported_at * 1000 ELSE last_exported_at END) FROM exports GROUP BY tenant_id
+        UNION ALL SELECT DISTINCT tenant_id, 0, 0, 0, NULL, NULL FROM cursors
+        UNION ALL SELECT DISTINCT tenant_id, 0, 0, 0, NULL, NULL FROM expectation_reference_index
+        UNION ALL SELECT DISTINCT tenant_id, 0, 0, 0, NULL, NULL FROM accrual_modes
+        UNION ALL SELECT DISTINCT tenant_id, 0, 0, 0, NULL, NULL FROM event_prune_state
+      )
+      GROUP BY tenant_id
+      ORDER BY tenant_id
+    `).all() as { tenant_id: string; movements: number; journal_entries: number; open_exceptions: number; first_at: number | null; last_at: number | null }[]
+
+    return rows.map((r) => ({
+      tenantId: r.tenant_id,
+      movements: Number(r.movements),
+      journalEntries: Number(r.journal_entries),
+      openExceptions: Number(r.open_exceptions),
+      firstActivity: r.first_at === null ? null : new Date(Number(r.first_at)),
+      lastActivity: r.last_at === null ? null : new Date(Number(r.last_at)),
+    }))
+  }
+
+  async removeTenant(input: RemoveTenantInput): Promise<TenantRemovalRecord> {
+    validateRemoveTenantInput(input)
+    const { tenantId, actor, reason, dryRun } = input
+    if (dryRun) {
+      const watchedAccounts = (
+        this.reader.prepare('SELECT account FROM watched_accounts WHERE tenant_id = ? ORDER BY account').all(tenantId) as { account: string }[]
+      ).map((r) => r.account)
+      const activeApiKeys = this.reader
+        .prepare('SELECT id, label FROM api_keys WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY id')
+        .all(tenantId) as { id: string; label: string }[]
+      const counts: Record<string, number> = {}
+      for (const table of TENANT_DELETE_ORDER) {
+        const row = this.reader.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE tenant_id = ?`).get(tenantId) as { n: number }
+        counts[table] = Number(row.n)
+      }
+      return {
+        id: this.ids(),
+        tenantId,
+        removedAt: this.now(),
+        actor,
+        reason,
+        counts,
+        blockers: { watchedAccounts, activeApiKeys },
+      }
+    }
+
+    return this.serial(async () => {
+      const watchedAccounts = (
+        this.writer.prepare('SELECT account FROM watched_accounts WHERE tenant_id = ? ORDER BY account').all(tenantId) as { account: string }[]
+      ).map((r) => r.account)
+      const activeApiKeys = this.writer
+        .prepare('SELECT id, label FROM api_keys WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY id')
+        .all(tenantId) as { id: string; label: string }[]
+      assertNoRemovalBlockers(tenantId, { watchedAccounts, activeApiKeys })
+
+      const counts: Record<string, number> = {}
+      this.tenantRemovalId = tenantId
+      try {
+        for (const table of TENANT_DELETE_ORDER) {
+          const info = this.writer.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenantId)
+          counts[table] = Number(info.changes)
+        }
+      } finally {
+        this.tenantRemovalId = null
+      }
+
+      const id = this.ids()
+      const removedAt = this.now()
+      this.writer
+        .prepare(
+          `INSERT INTO tenant_removals (id, removed_tenant_id, removed_at, actor, reason, row_counts)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, tenantId, removedAt.getTime(), actor, reason, JSON.stringify(counts))
+      return { id, tenantId, removedAt, actor, reason, counts }
     })
   }
 

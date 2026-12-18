@@ -31,6 +31,7 @@ import { post } from './commands/post.js'
 import { pruneEventsCommand } from './commands/prune-events.js'
 import { dumpCommand } from './commands/dump.js'
 import { loadCommand } from './commands/load.js'
+import { tenants } from './commands/tenants.js'
 import { period } from './commands/period.js'
 import { reconcile } from './commands/reconcile.js'
 import { replay } from './commands/replay.js'
@@ -74,6 +75,7 @@ export const COMMANDS: readonly Command[] = [
   pruneEventsCommand,
   dumpCommand,
   loadCommand,
+  tenants,
   serve,
   configCommand,
 ]

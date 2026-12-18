@@ -15,8 +15,9 @@ import {
   NATIVE,
   SchemaChecksumError,
   SchemaVersionError,
+  TENANT_DELETE_ORDER,
 } from '@nostro-labs/nostro'
-import { describeStoreConformance, describeStoreProperties } from '@nostro-labs/store-conformance'
+import { describeStoreConformance, describeStoreProperties, describeTenantAdminConformance } from '@nostro-labs/store-conformance'
 import { MysqlStore, STORE_CONTRACT_VERSION } from '../src/index.js'
 import { MIGRATIONS, SCHEMA_LISTS } from '../src/schema.js'
 
@@ -66,6 +67,7 @@ if (admin === undefined) {
   })
 } else {
   describeStoreConformance('MysqlStore', () => freshStore(), { contractVersion: STORE_CONTRACT_VERSION })
+  describeTenantAdminConformance('MysqlStore', () => freshStore(), { contractVersion: STORE_CONTRACT_VERSION })
   describeStoreProperties('MysqlStore', (now: () => Date) => freshStore({ now }), {
     runs: 15,
     differential: true,
@@ -275,5 +277,140 @@ if (admin === undefined) {
       expect(() => new MysqlStore({ connectionString: url!, database: 'x`; DROP DATABASE y; --' })).toThrow(/Invalid database name/)
       expect(() => new MysqlStore({})).toThrow(/needs a pool or a connectionString/)
     })
+
+    it('covers every table with a tenant_id column during tenant removal', async () => {
+      const database = `nostro_test_${randomUUID().replaceAll('-', '').slice(0, 16)}`
+      databases.push(database)
+      await admin!.query(`CREATE DATABASE ${quote(database)} CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin`)
+      const store = new MysqlStore({ connectionString: url!, database })
+      stores.push(store)
+      await store.migrate()
+      const [rows] = await admin!.query<RowDataPacket[]>(
+        `SELECT TABLE_NAME AS table_name FROM information_schema.columns
+          WHERE TABLE_SCHEMA = ? AND COLUMN_NAME = 'tenant_id'
+          ORDER BY TABLE_NAME`,
+        [database],
+      )
+      const covered = new Set<string>(TENANT_DELETE_ORDER)
+      const missing = rows.map((r) => String(r.table_name)).filter((name) => !covered.has(name))
+      expect(missing).toEqual([])
+      await store.close()
+    })
+
+    it('keeps append-only delete triggers enforced after removal and rolls back half-way failures', async () => {
+      const database = `nostro_test_${randomUUID().replaceAll('-', '').slice(0, 16)}`
+      databases.push(database)
+      await admin!.query(`CREATE DATABASE ${quote(database)} CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin`)
+      const d = quote(database)
+      const store = new MysqlStore({ connectionString: url!, database })
+      stores.push(store)
+      await store.migrate()
+
+      for (const [t, a] of [['leaving', `G${'A'.repeat(55)}`], ['staying', `G${'B'.repeat(55)}`]] as const) {
+        const { inserted } = await store.transaction((tx) =>
+          tx.insertMovements([
+            {
+              tenantId: t,
+              network: 'testnet',
+              source: 'horizon',
+              externalId: `${t}-1`,
+              account: a,
+              direction: 'credit',
+              kind: 'transfer',
+              amount: Money.parse('10', NATIVE),
+              ledger: 1,
+              occurredAt: new Date('2026-10-05T00:00:00Z'),
+            },
+          ]),
+        )
+        await store.transaction((tx) =>
+          tx.postJournalEntry({
+            tenantId: t,
+            movementId: inserted[0]!.id,
+            postingNo: 1,
+            kind: 'initial',
+            description: `init ${t}`,
+            lines: [
+              { account: 'cash', role: 'cash', side: 'debit', amount: inserted[0]!.amount },
+              { account: 'unapplied', role: 'unapplied', side: 'credit', amount: inserted[0]!.amount },
+            ],
+          }),
+        )
+      }
+
+      await admin!.query(
+        `CREATE TRIGGER ${d}.fail_mid_removal BEFORE DELETE ON ${d}.movements
+           FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'simulated failure'`,
+      )
+      await expect(store.removeTenant({ tenantId: 'leaving', actor: 'op', reason: 'test' })).rejects.toThrow(/simulated failure/)
+      await admin!.query(`DROP TRIGGER ${d}.fail_mid_removal`)
+      expect(await store.listJournalEntries({ tenantId: 'leaving' })).toHaveLength(1)
+      expect(await store.listMovements({ tenantId: 'leaving' })).toHaveLength(1)
+      const [zeroRows] = await admin!.query<RowDataPacket[]>(`SELECT COUNT(*) AS n FROM ${d}.tenant_removals`)
+      expect(Number(zeroRows[0]!.n)).toBe(0)
+
+      const record = await store.removeTenant({ tenantId: 'leaving', actor: 'alice', reason: 'contract ended' })
+      const [auditRows] = await admin!.query<RowDataPacket[]>(`SELECT * FROM ${d}.tenant_removals WHERE id = ?`, [record.id])
+      expect(String(auditRows[0]!.removed_tenant_id)).toBe('leaving')
+      expect(String(auditRows[0]!.actor)).toBe('alice')
+      expect(String(auditRows[0]!.reason)).toBe('contract ended')
+      expect(JSON.parse(String(auditRows[0]!.row_counts)).movements).toBe(1)
+
+      await expect(admin!.query(`DELETE FROM ${d}.journal_lines WHERE tenant_id = 'staying'`)).rejects.toThrow(/append-only/)
+      await expect(admin!.query(`DELETE FROM ${d}.journal_entries WHERE tenant_id = 'staying'`)).rejects.toThrow(/append-only/)
+      await expect(admin!.query(`DELETE FROM ${d}.events WHERE tenant_id = 'staying'`)).rejects.toThrow(/append-only/)
+      await store.close()
+    })
+
+    it('removes a tenant with 50,000 movements while another tenant writes', async () => {
+      const database = `nostro_test_${randomUUID().replaceAll('-', '').slice(0, 16)}`
+      databases.push(database)
+      await admin!.query(`CREATE DATABASE ${quote(database)} CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin`)
+      const d = quote(database)
+      const store = new MysqlStore({ connectionString: url!, database })
+      stores.push(store)
+      await store.migrate()
+
+      const acct = `G${'A'.repeat(55)}`
+      const now = new Date()
+      for (let offset = 0; offset < 50_000; offset += 1000) {
+        const values: unknown[] = []
+        const placeholders: string[] = []
+        for (let i = offset; i < offset + 1000; i++) {
+          placeholders.push(`(?, 'big', 'testnet', 'horizon', ?, 1, ?, 'credit', 'transfer', 'native', 7, 10000000, 1, ?, 'complete', 'pending', ?)`)
+          values.push(`big-${i}`, `ext-${i}`, acct, now, now)
+        }
+        await admin!.query(
+          `INSERT INTO ${d}.movements (id, tenant_id, network, source, external_id, revision, account, direction, kind, asset, decimals, amount, ledger, occurred_at, enrichment, disposition, created_at)
+           VALUES ${placeholders.join(',')}`,
+          values,
+        )
+      }
+
+      const [removed, wrote] = await Promise.all([
+        store.removeTenant({ tenantId: 'big', actor: 'op', reason: 'offboard' }),
+        store.transaction((tx) =>
+          tx.insertMovements([
+            {
+              tenantId: 'other',
+              network: 'testnet',
+              source: 'horizon',
+              externalId: 'other-1',
+              account: `G${'B'.repeat(55)}`,
+              direction: 'credit',
+              kind: 'transfer',
+              amount: Money.parse('5', NATIVE),
+              ledger: 1,
+              occurredAt: now,
+            },
+          ]),
+        ),
+      ])
+      expect(removed.counts.movements).toBe(50_000)
+      expect(wrote.inserted).toHaveLength(1)
+      expect(await store.listMovements({ tenantId: 'big' })).toEqual([])
+      expect(await store.listMovements({ tenantId: 'other' })).toHaveLength(1)
+      await store.close()
+    }, 30_000)
   })
 }

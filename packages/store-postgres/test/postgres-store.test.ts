@@ -21,9 +21,10 @@ import {
   NATIVE,
   SchemaChecksumError,
   SchemaVersionError,
+  TENANT_DELETE_ORDER,
   doctor,
 } from '@nostro-labs/nostro'
-import { describeStoreConformance, describeStoreProperties } from '@nostro-labs/store-conformance'
+import { describeStoreConformance, describeStoreProperties, describeTenantAdminConformance } from '@nostro-labs/store-conformance'
 import { PostgresStore, STORE_CONTRACT_VERSION } from '../src/index.js'
 import type { PostgresRlsOptions } from '../src/index.js'
 import { MIGRATIONS, SCHEMA_LISTS, TENANT_TABLES, quoteSchema } from '../src/schema.js'
@@ -76,6 +77,7 @@ if (pool === undefined) {
   })
 } else {
   describeStoreConformance('PostgresStore', () => freshStore(), { contractVersion: STORE_CONTRACT_VERSION })
+  describeTenantAdminConformance('PostgresStore', () => freshStore(), { contractVersion: STORE_CONTRACT_VERSION })
   describeStoreProperties('PostgresStore', (now) => freshStore({ now }), {
     runs: 15,
     differential: true,
@@ -851,5 +853,126 @@ if (pool === undefined) {
       await store.close()
       await expect(store.getCursor({ tenantId: 't', network: 'n', source: 's', account: 'a' })).rejects.toThrow()
     })
+
+    it('covers every table with a tenant_id column during tenant removal', async () => {
+      const schema = `nostro_test_${randomUUID().replaceAll('-', '').slice(0, 16)}`
+      const store = await freshStore({ schema })
+      try {
+        const { rows } = await pool!.query<{ table_name: string }>(
+          `SELECT table_name FROM information_schema.columns
+            WHERE table_schema = $1 AND column_name = 'tenant_id'
+            ORDER BY table_name`,
+          [schema],
+        )
+        const covered = new Set<string>(TENANT_DELETE_ORDER)
+        const missing = rows.map((r) => r.table_name).filter((name) => !covered.has(name))
+        expect(missing).toEqual([])
+      } finally {
+        await store.close()
+      }
+    })
+
+    it('keeps append-only delete triggers enforced after removal and rolls back half-way failures', async () => {
+      const schema = `nostro_test_${randomUUID().replaceAll('-', '').slice(0, 16)}`
+      const s = quoteSchema(schema)
+      const store = await freshStore({ schema })
+      try {
+        for (const [t, a] of [['leaving', `G${'A'.repeat(55)}`], ['staying', `G${'B'.repeat(55)}`]] as const) {
+          const { inserted } = await store.transaction((tx) =>
+            tx.insertMovements([
+              {
+                tenantId: t,
+                network: 'testnet',
+                source: 'horizon',
+                externalId: `${t}-1`,
+                account: a,
+                direction: 'credit',
+                kind: 'transfer',
+                amount: Money.parse('10', NATIVE),
+                ledger: 1,
+                occurredAt: new Date('2026-10-05T00:00:00Z'),
+              },
+            ]),
+          )
+          await store.transaction((tx) =>
+            tx.postJournalEntry({
+              tenantId: t,
+              movementId: inserted[0]!.id,
+              postingNo: 1,
+              kind: 'initial',
+              description: `init ${t}`,
+              lines: [
+                { account: 'cash', role: 'cash', side: 'debit', amount: inserted[0]!.amount },
+                { account: 'unapplied', role: 'unapplied', side: 'credit', amount: inserted[0]!.amount },
+              ],
+            }),
+          )
+        }
+
+        await pool!.query(`
+          CREATE FUNCTION ${s}.fail_mid_removal() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN RAISE EXCEPTION 'simulated failure'; END $$;
+          CREATE TRIGGER fail_mid_removal BEFORE DELETE ON ${s}.movements
+            FOR EACH ROW EXECUTE FUNCTION ${s}.fail_mid_removal();
+        `)
+        await expect(store.removeTenant({ tenantId: 'leaving', actor: 'op', reason: 'test' })).rejects.toThrow(/simulated failure/)
+        await pool!.query(`DROP TRIGGER fail_mid_removal ON ${s}.movements; DROP FUNCTION ${s}.fail_mid_removal()`)
+        expect(await store.listJournalEntries({ tenantId: 'leaving' })).toHaveLength(1)
+        expect(await store.listMovements({ tenantId: 'leaving' })).toHaveLength(1)
+        expect((await pool!.query<{ n: string }>(`SELECT COUNT(*) AS n FROM ${s}.tenant_removals`)).rows[0]!.n).toBe('0')
+
+        const record = await store.removeTenant({ tenantId: 'leaving', actor: 'alice', reason: 'contract ended' })
+        const audit = (await pool!.query(`SELECT * FROM ${s}.tenant_removals WHERE id = $1`, [record.id])).rows[0]
+        expect(audit.removed_tenant_id).toBe('leaving')
+        expect(audit.actor).toBe('alice')
+        expect(audit.reason).toBe('contract ended')
+        expect(audit.row_counts.movements).toBe(1)
+
+        await expect(pool!.query(`DELETE FROM ${s}.journal_lines WHERE tenant_id = 'staying'`)).rejects.toThrow(/append-only/)
+        await expect(pool!.query(`DELETE FROM ${s}.journal_entries WHERE tenant_id = 'staying'`)).rejects.toThrow(/append-only/)
+        await expect(pool!.query(`DELETE FROM ${s}.events WHERE tenant_id = 'staying'`)).rejects.toThrow(/append-only/)
+      } finally {
+        await store.close()
+      }
+    })
+
+    it('removes a tenant with 50,000 movements while another tenant writes', async () => {
+      const schema = `nostro_test_${randomUUID().replaceAll('-', '').slice(0, 16)}`
+      const s = quoteSchema(schema)
+      const store = await freshStore({ schema })
+      try {
+        await pool!.query(
+          `INSERT INTO ${s}.movements (id, tenant_id, network, source, external_id, revision, account, direction, kind, asset, decimals, amount, ledger, occurred_at, enrichment, disposition, created_at)
+           SELECT 'big-' || g, 'big', 'testnet', 'horizon', 'ext-' || g, 1, $1, 'credit', 'transfer', 'native', 7, 10000000, 1, now(), 'complete', 'pending', now()
+           FROM generate_series(1, 50000) AS g`,
+          [`G${'A'.repeat(55)}`],
+        )
+        const [removed, wrote] = await Promise.all([
+          store.removeTenant({ tenantId: 'big', actor: 'op', reason: 'offboard' }),
+          store.transaction((tx) =>
+            tx.insertMovements([
+              {
+                tenantId: 'other',
+                network: 'testnet',
+                source: 'horizon',
+                externalId: 'other-1',
+                account: `G${'B'.repeat(55)}`,
+                direction: 'credit',
+                kind: 'transfer',
+                amount: Money.parse('5', NATIVE),
+                ledger: 1,
+                occurredAt: new Date(),
+              },
+            ]),
+          ),
+        ])
+        expect(removed.counts.movements).toBe(50_000)
+        expect(wrote.inserted).toHaveLength(1)
+        expect(await store.listMovements({ tenantId: 'big' })).toEqual([])
+        expect(await store.listMovements({ tenantId: 'other' })).toHaveLength(1)
+      } finally {
+        await store.close()
+      }
+    }, 30_000)
   })
 }
