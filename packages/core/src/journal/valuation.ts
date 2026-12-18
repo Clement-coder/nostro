@@ -103,7 +103,8 @@ export class HorizonPriceSource implements PriceSource {
       _embedded?: {
         records?: Array<{
           timestamp: string | number
-          count: string | number
+          count?: string | number
+          trade_count?: string | number
           close_r: { n: string | number; d: string | number }
         }>
       }
@@ -112,7 +113,10 @@ export class HorizonPriceSource implements PriceSource {
     if (records.length === 0) return null
 
     // Filter segments that had trades
-    const withTrades = records.filter((r) => Number(r.count) > 0 && Number(r.timestamp) === startTime)
+    // Horizon calls this field `trade_count`; older fixtures used `count`.
+    const withTrades = records.filter(
+      (r) => Number(r.trade_count ?? r.count) > 0 && Number(r.timestamp) === startTime,
+    )
     if (withTrades.length === 0) return null
 
     // Pick segment closest to instant
