@@ -49,7 +49,8 @@ describe('nostro tenants', () => {
 
   it('refuses --api because tenant admin is local only', async () => {
     const cwd = await migrated()
-    const run = await nostro(cwd, ['tenants', '--api', 'http://127.0.0.1:9999'])
+    // With a key, so the refusal is about the command, not the missing key.
+    const run = await nostro(cwd, ['tenants', '--api', 'http://127.0.0.1:9999'], { env: { NOSTRO_API_KEY: 'k'.repeat(32) } })
     expect(run.code).toBe(1)
     expect(run.stderr).toContain('tenants needs a local database')
   })
