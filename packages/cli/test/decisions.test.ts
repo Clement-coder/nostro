@@ -196,7 +196,7 @@ describe('nostro export for accounting packages', () => {
       [['--include-memo'], '--include-memo only applies to movements'],
       [['--format', 'pdf'], '--format must be'],
       [['--format', 'beancount', '--decimals', '2'], '--decimals only applies to csv, quickbooks and xero'],
-      [['--asset', 'native'], '--asset only applies to ofx, quickbooks and xero'],
+      [['--asset', 'native'], '--asset with csv only applies when --in-reporting-currency is set'],
       [['--destination', 'qb', '--from', '2026-10-01'], '--from and --to cannot be used with --destination'],
       [['--batch', '1'], '--batch requires --destination'],
       [['--json'], '--json only applies with --batches'],

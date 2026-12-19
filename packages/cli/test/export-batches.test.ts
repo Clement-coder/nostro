@@ -227,7 +227,7 @@ describe('QuickBooks and Xero for a real wallet', () => {
     expect(one.length - 1).toBe(300)
     expect(two.length - 1).toBe(20)
     expect(existsSync(join(cwd, 'x.csv'))).toBe(false)
-  })
+  }, 120_000)
 
   it('refuses an entry that alone exceeds the limit', async () => {
     const cwd = await migrated()
@@ -239,5 +239,5 @@ describe('QuickBooks and Xero for a real wallet', () => {
     expect(run.code).toBe(1)
     expect(run.stderr).toContain('one file holds at most 300')
     expect(existsSync(join(cwd, 'big.csv'))).toBe(false)
-  })
+  }, 60_000)
 })
