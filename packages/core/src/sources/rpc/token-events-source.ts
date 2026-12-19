@@ -164,7 +164,8 @@ export class RpcTokenEventsSource {
         continue
       }
       const rawTopics = decodeTopics(event.topic)
-      const name = EVENT_NAMES[rawTopics[0] ?? '']
+      // EVENT_NAMES is keyed by the first topic's XDR, as sent in the filter, not by its decoded symbol.
+      const name = EVENT_NAMES[event.topic[0] ?? '']
       if (name === undefined) {
         lastEventId = event.id
         continue // an unrelated contract event, not an error

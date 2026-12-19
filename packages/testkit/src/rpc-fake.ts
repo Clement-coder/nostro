@@ -28,7 +28,7 @@ export class FakeRpc implements StellarRpcLike {
   private readonly latestLedger: number
   private readonly oldestLedger: number
   private readonly ledgerRetentionWindow: number
-  private readonly delayMs?: number
+  private readonly delayMs: number | undefined
 
   constructor(opts: FakeRpcOptions = {}) {
     this.events = [...(opts.events ?? [])].sort((a, b) => a.id.localeCompare(b.id))
@@ -44,8 +44,8 @@ export class FakeRpc implements StellarRpcLike {
   }): FakeRpc {
     return new FakeRpc({
       events: response.result.events,
-      latestLedger: response.result.latestLedger,
-      oldestLedger: response.result.oldestLedger,
+      ...(response.result.latestLedger === undefined ? {} : { latestLedger: response.result.latestLedger }),
+      ...(response.result.oldestLedger === undefined ? {} : { oldestLedger: response.result.oldestLedger }),
     })
   }
 
