@@ -1,0 +1,1458 @@
+{
+  "commands": [
+    {
+      "name": "amend",
+      "options": {
+        "amount": {
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "clear-due": {
+          "type": "boolean"
+        },
+        "clear-expires": {
+          "type": "boolean"
+        },
+        "clear-memo": {
+          "type": "boolean"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "due": {
+          "type": "string"
+        },
+        "expires": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "memo-id": {
+          "type": "string"
+        },
+        "memo-text": {
+          "type": "string"
+        },
+        "meta": {
+          "multiple": true,
+          "type": "string"
+        },
+        "muxed-id": {
+          "type": "string"
+        },
+        "payer": {
+          "multiple": true,
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Change an open or part-paid expectation",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<reference> --reason <why> [--amount <amount>] [options]"
+    },
+    {
+      "name": "cancel",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Cancel an open expectation that has no allocations",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<reference> --reason <why> [options]"
+    },
+    {
+      "name": "chart",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "effective-at": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "summary": "Manage the chart of accounts",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<move> [options]"
+    },
+    {
+      "name": "config",
+      "options": {
+        "account": {
+          "multiple": true,
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "horizon": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "interval": {
+          "type": "string"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "network": {
+          "type": "string"
+        },
+        "port": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Show every resolved setting and where it came from",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "[options]"
+    },
+    {
+      "name": "doctor",
+      "options": {
+        "account": {
+          "multiple": true,
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "attempts": {
+          "type": "string"
+        },
+        "attest": {
+          "type": "boolean"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "events": {
+          "type": "boolean"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "horizon": {
+          "type": "string"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "network": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Check the books against the invariants, and optionally against the chain",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "[--attest --account <G...>] [options]"
+    },
+    {
+      "name": "entity",
+      "options": {
+        "account": {
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "entity-id": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "network": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Manage entities and the accounts they own",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<create|list|assign|accounts> [options]"
+    },
+    {
+      "name": "events",
+      "options": {
+        "after": {
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "consumer": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "exec": {
+          "type": "string"
+        },
+        "exec-timeout": {
+          "type": "string"
+        },
+        "follow": {
+          "type": "boolean"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "string"
+        },
+        "poll": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "type": {
+          "multiple": true,
+          "type": "string"
+        }
+      },
+      "summary": "Stream the tenant event log as JSON Lines, or run a command per event",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "[options] [--exec <cmd> [-- <args...>]]"
+    },
+    {
+      "name": "exceptions",
+      "options": {
+        "after": {
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "jsonl": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "List what needs a person: payments nostro would not decide alone",
+      "supportsJson": true,
+      "supportsJsonl": true,
+      "usage": "[options]"
+    },
+    {
+      "name": "expect",
+      "options": {
+        "account": {
+          "type": "string"
+        },
+        "amount": {
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "asset": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "debit": {
+          "type": "boolean"
+        },
+        "due": {
+          "type": "string"
+        },
+        "expires": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "issue-muxed-id": {
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "memo-hash": {
+          "type": "string"
+        },
+        "memo-id": {
+          "type": "string"
+        },
+        "memo-text": {
+          "type": "string"
+        },
+        "meta": {
+          "multiple": true,
+          "type": "string"
+        },
+        "muxed-id": {
+          "type": "string"
+        },
+        "payer": {
+          "multiple": true,
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Record a payment you are owed, or one you will make",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<reference> --account <G...> --amount <amount> [options]"
+    },
+    {
+      "name": "expectations",
+      "options": {
+        "account": {
+          "type": "string"
+        },
+        "after": {
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "jsonl": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "List what you are owed, and how much of it has been paid",
+      "supportsJson": true,
+      "supportsJsonl": true,
+      "usage": "[options]"
+    },
+    {
+      "name": "export",
+      "options": {
+        "account": {
+          "type": "string"
+        },
+        "account-map": {
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "asset": {
+          "type": "string"
+        },
+        "commodity-map": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "decimals": {
+          "type": "string"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "entity": {
+          "type": "string"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "format": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "include-memo": {
+          "type": "boolean"
+        },
+        "output": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tax-rate": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "summary": "Export the journal, movements, expectations, exceptions or allocations",
+      "supportsJson": false,
+      "supportsJsonl": false,
+      "usage": "[movements|expectations|exceptions|allocations] [--from <date>] [--to <date>] [--output <file>] [options]"
+    },
+    {
+      "name": "import",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "dry-run": {
+          "type": "boolean"
+        },
+        "format": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Record many expectations from a CSV or JSON Lines file, all or nothing",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<file|-> [options]"
+    },
+    {
+      "name": "journal",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "effective-at": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "line": {
+          "multiple": true,
+          "type": "string"
+        },
+        "lines-json": {
+          "type": "string"
+        },
+        "movement": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "posted-by": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Post manual journal entries",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<post> [options]"
+    },
+    {
+      "name": "keys",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "scopes": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Create, list and revoke the API keys serve accepts from its store",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<create|list|revoke> [options]"
+    },
+    {
+      "name": "migrate",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Create the database, or bring its schema up to date",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "[options]"
+    },
+    {
+      "name": "movements",
+      "options": {
+        "account": {
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "disposition": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "List payments and other movements, newest ledger first",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "[options]"
+    },
+    {
+      "name": "open",
+      "options": {
+        "account": {
+          "multiple": true,
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "burst": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "horizon": {
+          "type": "string"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "network": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "rate-limit": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Start a wallet's books at its current on-chain balances",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "--account <G...> [--network <name>] [--note <text>] [options]"
+    },
+    {
+      "name": "period",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "through": {
+          "type": "string"
+        }
+      },
+      "summary": "Close or reopen a tenant accounting period",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<close|reopen> [options]"
+    },
+    {
+      "name": "post",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Post to the journal any decision it does not reflect yet",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "[options]"
+    },
+    {
+      "name": "prune-events",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "older-than": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Prune old events already delivered to every registered webhook consumer",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "--older-than <date-time> [options]"
+    },
+    {
+      "name": "reconcile",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "batch": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Decide every pending movement and post it to the journal",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "[options]"
+    },
+    {
+      "name": "replay",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "string"
+        },
+        "margin": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "strategy": {
+          "multiple": true,
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "threshold": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "summary": "Replay recorded matching decisions under proposed options",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "[movement-id] [options]"
+    },
+    {
+      "name": "report",
+      "options": {
+        "account": {
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "as-of": {
+          "type": "string"
+        },
+        "asset": {
+          "type": "string"
+        },
+        "buckets": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "csv": {
+          "type": "boolean"
+        },
+        "db": {
+          "type": "string"
+        },
+        "entity": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "summary": "Trial balance, account ledger, balance sheet, income statement, aging, and gains",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<trial-balance|ledger|balance-sheet|income|aging|gains> [options]"
+    },
+    {
+      "name": "resolve",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "apply": {
+          "multiple": true,
+          "type": "string"
+        },
+        "close": {
+          "type": "boolean"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "dismiss": {
+          "type": "boolean"
+        },
+        "file": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "ignore": {
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Decide an exception: apply its payment to invoices, ignore it, or close it",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<exception-id> (--apply <reference[=amount]>... | --ignore | --close) --note <why> [options] | --file <decisions.csv> [--mode atomic|row] [options]"
+    },
+    {
+      "name": "review",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Work through open exceptions one at a time, in a terminal",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "[options]"
+    },
+    {
+      "name": "schedule",
+      "options": {
+        "account": {
+          "type": "string"
+        },
+        "active-only": {
+          "type": "boolean"
+        },
+        "amount": {
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "asset": {
+          "type": "string"
+        },
+        "cadence": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "direction": {
+          "type": "string"
+        },
+        "end-at": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "start-at": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Create, list and end expectation schedules",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<create|list|end> [options]"
+    },
+    {
+      "name": "serve",
+      "options": {
+        "account": {
+          "multiple": true,
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "burst": {
+          "type": "string"
+        },
+        "concurrency": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "delivery-interval": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "horizon": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "interval": {
+          "type": "string"
+        },
+        "keys-file": {
+          "type": "string"
+        },
+        "network": {
+          "type": "string"
+        },
+        "port": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "rate-limit": {
+          "type": "string"
+        },
+        "rpc": {
+          "type": "string"
+        },
+        "shutdown-timeout": {
+          "type": "string"
+        },
+        "sse": {
+          "type": "boolean"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "token": {
+          "multiple": true,
+          "type": "string"
+        },
+        "webhook-url": {
+          "type": "string"
+        }
+      },
+      "summary": "Run the HTTP API; keep every tenant's accounts synced and reconciled, and deliver their webhooks",
+      "supportsJson": false,
+      "supportsJsonl": false,
+      "usage": "[--config <file> | --account <G...>] [options]"
+    },
+    {
+      "name": "show",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Trace one payment: its movement, allocations, exceptions and journal, or an expectation's payments",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<id-or-reference> [options]"
+    },
+    {
+      "name": "sync",
+      "options": {
+        "account": {
+          "multiple": true,
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "burst": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "horizon": {
+          "type": "string"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "network": {
+          "type": "string"
+        },
+        "once": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "rate-limit": {
+          "type": "string"
+        },
+        "rpc": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "token": {
+          "multiple": true,
+          "type": "string"
+        }
+      },
+      "summary": "Ingest the accounts' history from Horizon and/or RPC token events",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "--account <G...> [options]"
+    }
+  ],
+  "format": "nostro-cli-v1",
+  "globalOptionGroups": {
+    "COMMON": {
+      "api": {
+        "type": "string"
+      },
+      "config": {
+        "type": "string"
+      },
+      "db": {
+        "type": "string"
+      },
+      "help": {
+        "short": "h",
+        "type": "boolean"
+      },
+      "json": {
+        "type": "boolean"
+      },
+      "profile": {
+        "type": "string"
+      },
+      "tenant": {
+        "type": "string"
+      }
+    },
+    "NETWORK": {
+      "account": {
+        "multiple": true,
+        "type": "string"
+      },
+      "horizon": {
+        "type": "string"
+      },
+      "network": {
+        "type": "string"
+      }
+    },
+    "RATE_LIMIT": {
+      "burst": {
+        "type": "string"
+      },
+      "rate-limit": {
+        "type": "string"
+      }
+    }
+  },
+  "jsonErrorEnvelope": {
+    "description": "When --json is present, errors are emitted as JSON on stderr.",
+    "exitCodes": {
+      "error": 1,
+      "success": 0,
+      "usage": 2
+    },
+    "stderrShape": {
+      "error": {
+        "code": "string",
+        "message": "string"
+      }
+    }
+  },
+  "note": "CLI command contract generated from built command registry. JSON mode is per-command --json/--jsonl support.",
+  "versionSource": "packages/cli/package.json version"
+}

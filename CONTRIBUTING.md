@@ -10,6 +10,24 @@ pnpm test
 
 Node ≥ 22 (Node 20 reached end-of-life on 2026-04-30), pnpm 10.16.
 
+## Lint
+
+`pnpm lint` runs ESLint 9 flat config with typed TypeScript parsing over package
+source and tests. In addition to the standard TypeScript checks, local rules in
+`tools/eslint-plugin-nostro/` enforce the money non-negotiables:
+
+- `nostro/no-number-money`: no `Number()`, `parseFloat()` or unary `+` on a bigint
+  raw amount, a decimal amount string, or an amount-like field. Legitimate seq,
+  ledger, webhook timestamp and CLI/integer parsing is allowed by typed
+  exceptions; elsewhere a narrow inline `// eslint-disable-next-line ... -- reason`
+  after `--` is required.
+- `nostro/no-asset-code-comparison`: no equality comparison on `asset_code`,
+  `assetCode` or its variants without the matching issuer.
+- `nostro/no-amount-number-field`: no `number`-typed amount/balance field in
+  model/store code.
+
+Every rule has RuleTester coverage: `pnpm vitest run tools/eslint-plugin-nostro`.
+
 ## Layering rule
 
 `packages/server` imports nostro only through its public entry point (`'@nostro-labs/nostro'`), never a path
@@ -81,6 +99,12 @@ against an issue someone else has claimed.
 Conventional Commits (`fix(matching): ...`). PRs state which invariants they touch, include fixtures
 for behaviour changes, and update docs. Sign off with DCO (`git commit -s`).
 
+Public API contracts are tracked in `contracts/` (TypeScript entrypoints, OpenAPI, webhook payload
+shapes, CLI commands/JSON envelope). Regenerate with `pnpm -r build && pnpm contracts:generate` and
+check with `pnpm contracts:check`. A PR that changes a contract report must include a `CHANGELOG.md`
+entry. Removals or narrowing of an existing public API/webhook/CLI contract must carry the
+`breaking` label and be called out in docs/CHANGELOG. See [`docs/api-contracts.md`](./docs/api-contracts.md).
+
 ## Releasing
 
 All seven published packages (`core`, `store-conformance`, `store-sqlite`, `store-postgres`,
@@ -89,9 +113,10 @@ All seven published packages (`core`, `store-conformance`, `store-sqlite`, `stor
 1. Set the version in each published `packages/*/package.json` (`nostro-testkit` is never published)
    and run `pnpm install` so the lockfile agrees.
 2. Give the release a date in `CHANGELOG.md`: `## 0.1.0 (2026-10-25)`.
-3. Run `pnpm build && node scripts/check-packages.mjs` locally. The build emits
-   `packages/store-conformance/dist`; the check packs all seven tarballs, installs them into an empty
-   project and uses them, including running the published conformance suites, as a user would.
+3. Run `pnpm build && pnpm contracts:check && node scripts/check-packages.mjs` locally. The build
+   emits `packages/store-conformance/dist`; contract check confirms committed public API reports;
+   the package check packs all seven tarballs, installs them into an empty project and uses them,
+   including running the published conformance suites, as a user would.
 4. Merge to `main`, then run **Actions → Release** with the version. It refuses unless the version
    matches every package and the changelog entry is dated. It runs the whole test suite and the
    package check, publishes to npm with provenance, then tags `v<version>` and creates the GitHub
