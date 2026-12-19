@@ -54,6 +54,7 @@ import type { Authenticate, Principal } from './auth.js'
 import { ROUTE_SCOPES } from './scopes.js'
 import { buildOpenApi } from './openapi.js'
 import { HttpProblem } from './problem.js'
+import { checkSchema } from './validate.js'
 import { UINT64, accountBody, accountParams, amendExpectationBody, batchResolveBody, cancelExpectationBody, consumerParams, createRoundBody, expectationBody, idParams, postJournalBody, query, removeAccountQuery, replayBody, resolveBody, scheduleBody } from './schemas.js'
 
 declare module 'fastify' {
@@ -546,51 +547,71 @@ export function createServer(options: ServerOptions): FastifyInstance {
         '/expectations/batch',
         { bodyLimit: 2 * 1024 * 1024, schema: { body: { type: 'array', minItems: 1, maxItems: 1000, items: {} } } },
         async ({ tenantId, body }, reply) => {
-          const results = []
+          // Every item gets a result, whatever is wrong with it. Each item commits on its own.
+          const results: Record<string, unknown>[] = []
+          const referenceOf = (item: unknown) => (item !== null && typeof item === 'object' && typeof (item as { reference?: unknown }).reference === 'string' ? (item as { reference: string }).reference : null)
+          const problemFor = (err: unknown): HttpProblem | null => {
+            if (err instanceof HttpProblem) return err
+            if (err instanceof ValidationError || err instanceof PrecisionError) return invalid(err.message)
+            return null
+          }
           for (let index = 0; index < body.length; index++) {
-            const item = body[index]!
+            const item = body[index] as unknown
             let input: NewExpectation
             try {
               onlyStrings(item, `[${index}]`)
-              if (item === null || typeof item !== 'object' || Array.isArray(item) || typeof item.reference !== 'string' || typeof item.account !== 'string' || typeof item.amount !== 'string') {
-                throw invalid('Each item must be an expectation object with string reference, account and amount fields.')
-              }
-              const allowed = new Set(['reference', 'account', 'amount', 'asset', 'direction', 'muxedId', 'memo', 'payers', 'dueAt', 'expiresAt', 'metadata'])
-              const extra = Object.keys(item).find((key) => !allowed.has(key))
-              if (extra !== undefined) throw invalid(`Unknown expectation field ${extra}.`)
-              input = toNewExpectation(tenantId, item)
+              // The same schema, checked by the same rules, as POST /v1/expectations.
+              const schemaProblem = checkSchema(expectationBody, item)
+              if (schemaProblem !== null) throw new HttpProblem(400, 'invalid_request', schemaProblem)
+              input = toNewExpectation(tenantId, item as ExpectationBody)
             } catch (err) {
-              if (err instanceof HttpProblem || err instanceof ValidationError || err instanceof PrecisionError) {
-                const reference = item !== null && typeof item === 'object' && typeof item.reference === 'string' ? item.reference : null
-                results.push({ index, reference, status: 'invalid', problem: err instanceof HttpProblem ? err.toJSON() : { detail: err.message } })
-                continue
-              }
-              throw err
-            }
-            const current = await store.getExpectationByReference(tenantId, input.reference)
-            if (current !== null) {
-              results.push(expectationMatches(input, current)
-                ? { index, reference: input.reference, status: 'unchanged', expectation: expectationJson(current) }
-                : { index, reference: input.reference, status: 'conflict', expected: expectationJson(current), received: item })
+              const problem = problemFor(err) ?? new HttpProblem(400, 'invalid_request', 'The item could not be read.')
+              results.push({ index, reference: referenceOf(item), status: 'invalid', problem: problem.toJSON() })
               continue
             }
+            const resend = (current: NonNullable<Awaited<ReturnType<typeof store.getExpectationByReference>>>) =>
+              expectationMatches(input, current)
+                ? { index, reference: input.reference, status: 'unchanged', expectation: expectationJson(current) }
+                : {
+                    index,
+                    reference: input.reference,
+                    status: 'conflict',
+                    problem: new HttpProblem(409, 'expectation_conflict', `Reference ${input.reference} already exists with different details.`).toJSON(),
+                    expected: expectationJson(current),
+                    received: item,
+                  }
             try {
+              const current = await store.getExpectationByReference(tenantId, input.reference)
+              if (current !== null) {
+                results.push(resend(current))
+                continue
+              }
               const created = await store.transaction((tx) => tx.insertExpectation(input))
               results.push({ index, reference: input.reference, status: 'created', expectation: expectationJson(created) })
             } catch (err) {
-              if (err instanceof ValidationError || err instanceof PrecisionError) {
-                results.push({ index, reference: input.reference, status: 'invalid', problem: { detail: err.message } })
+              if (err instanceof ConstraintError && err.constraint === 'expectation_reference_unique') {
+                const raced = await store.getExpectationByReference(tenantId, input.reference).catch(() => null)
+                if (raced !== null) {
+                  results.push(resend(raced))
+                  continue
+                }
+              }
+              if (err instanceof ConstraintError && err.constraint === 'expectation_muxed_id_unique') {
+                results.push({ index, reference: input.reference, status: 'conflict', problem: new HttpProblem(409, 'muxed_id_taken', 'That muxed id is already used for an expectation on this account.').toJSON() })
                 continue
               }
-              if (!(err instanceof ConstraintError) || err.constraint !== 'expectation_reference_unique') throw err
-              const raced = await store.getExpectationByReference(tenantId, input.reference)
-              if (raced === null) throw err
-              results.push(expectationMatches(input, raced)
-                ? { index, reference: input.reference, status: 'unchanged', expectation: expectationJson(raced) }
-                : { index, reference: input.reference, status: 'conflict', expected: expectationJson(raced), received: item })
+              const known = problemFor(err)
+              if (known !== null) {
+                results.push({ index, reference: input.reference, status: 'invalid', problem: known.toJSON() })
+                continue
+              }
+              // Something unexpected (a lost connection, say): report this item, stop, and let the client resend.
+              results.push({ index, reference: input.reference, status: 'error', problem: new HttpProblem(500, 'internal', 'This item could not be processed.').toJSON() })
+              for (let rest = index + 1; rest < body.length; rest++) results.push({ index: rest, reference: referenceOf(body[rest]), status: 'not_attempted' })
+              break
             }
           }
-          const hasIssue = results.some((result) => result.status === 'conflict' || result.status === 'invalid')
+          const hasIssue = results.some((result) => result.status !== 'created' && result.status !== 'unchanged')
           return reply.code(hasIssue ? 207 : 200).send({ data: results })
         },
       )
