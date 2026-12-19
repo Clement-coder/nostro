@@ -128,4 +128,57 @@ describe('nostro tenants', () => {
     expect(body.reason).toBe('contract ended')
     expect(body.counts.expectations).toBe(1)
   })
+
+  it('refuses unknown subcommands, removal options without remove, and a missing or extra id', async () => {
+    const cwd = await migrated()
+    const unknown = await nostro(cwd, ['tenants', 'purge'])
+    expect(unknown.code).toBe(2)
+    expect(unknown.stderr).toContain('Unknown tenants subcommand purge')
+    for (const option of [['--dry-run'], ['--yes'], ['--actor', 'a'], ['--reason', 'r']]) {
+      const run = await nostro(cwd, ['tenants', ...option])
+      expect(run.code).toBe(2)
+      expect(run.stderr).toContain('only valid with "nostro tenants remove <id>"')
+    }
+    for (const ids of [[], [' ']]) {
+      const run = await nostro(cwd, ['tenants', 'remove', ...ids])
+      expect(run.code).toBe(2)
+      expect(run.stderr).toContain('tenants remove takes exactly one tenant id')
+    }
+  })
+
+  it('previews removal as text, with the blockers and for a tenant with no rows', async () => {
+    const cwd = await migrated()
+    const empty = await nostro(cwd, ['tenants', 'remove', 'nobody', '--dry-run'])
+    expect(empty.code).toBe(0)
+    expect(empty.stdout).toContain('Dry run for tenant nobody (0 row(s) would be deleted; nothing changed)')
+    expect(empty.stdout).toContain('(no rows)')
+
+    await nostro(cwd, ['expect', 'INV-1', '--account', A, '--amount', '10', '--tenant', 'acme'])
+    const store = new SqliteStore({ filename: join(cwd, 'nostro.db') })
+    await store.transaction((tx) =>
+      tx.addWatchedAccount({ tenantId: 'acme', account: A, source: 'api', addedAt: new Date('2026-10-01T00:00:00Z') }),
+    )
+    await store.close()
+    const dry = await nostro(cwd, ['tenants', 'remove', 'acme', '--dry-run'])
+    expect(dry.code).toBe(0)
+    expect(dry.stdout).toContain('TABLE')
+    expect(dry.stdout).toContain('expectations')
+    expect(dry.stdout).toContain('Cannot remove tenant acme while active resources remain')
+    expect(dry.stdout).toContain(A)
+  })
+
+  it('answers an aborted confirmation in JSON and removes with --yes in text', async () => {
+    const cwd = await migrated()
+    await nostro(cwd, ['expect', 'INV-1', '--account', A, '--amount', '10', '--tenant', 'acme'])
+
+    const aborted = await runWithPrompt(cwd, ['tenants', 'remove', 'acme', '--json'], [])
+    expect(aborted.code).toBe(1)
+    expect(JSON.parse(aborted.stdout)).toEqual({ removed: false, tenantId: 'acme' })
+
+    const removed = await nostro(cwd, ['tenants', 'remove', 'acme', '--yes'])
+    expect(removed.code).toBe(0)
+    expect(removed.stdout).toMatch(/^Removed tenant acme \(\d+ row\(s\); audit id .+\)\.\n/)
+    expect(removed.stdout).toContain('expectations')
+    expect((await nostro(cwd, ['tenants'])).stdout).toBe('No tenants.\n')
+  })
 })
