@@ -7,7 +7,7 @@
  *
  * ## Trial balance (issue #56)
  *
- * `trialBalance({ store, tenantId, asOf? })` returns, per account and asset:
+ * `trialBalance({ store, tenantId, asOf?, knownAt? })` returns, per account and asset:
  *   - total debits
  *   - total credits
  *   - net balance (debits − credits, as a signed bigint)
@@ -15,22 +15,28 @@
  *
  * ## Account ledger (issue #56)
  *
- * `accountLedger({ store, tenantId, account, asset, from?, to? })` returns:
+ * `accountLedger({ store, tenantId, account, asset, from?, to?, knownAt? })` returns:
  *   - an opening balance (net before `from`)
  *   - each line within the range, with its entry, movement id and tx hash
  *   - a running balance after each line
  *
  * ## Balance sheet (issue #57)
  *
- * `balanceSheet({ store, tenantId, asOf?, kindMap? })` groups accounts by
+ * `balanceSheet({ store, tenantId, asOf?, knownAt?, kindMap? })` groups accounts by
  * kind (asset, liability, equity) and adds a "current earnings" computed line
  * (income − expenses) so the sheet balances. One column per asset — no cross-
  * asset arithmetic, as nostro has no exchange rates.
  *
  * ## Income statement (issue #57)
  *
- * `incomeStatement({ store, tenantId, from?, to?, kindMap? })` groups income
+ * `incomeStatement({ store, tenantId, from?, to?, knownAt?, kindMap? })` groups income
  * and expense accounts. One column per asset.
+ *
+ * ## Report changes (issue #219)
+ *
+ * `reportChanges({ store, tenantId, asOf, knownAt, knownAtBefore })` lists the
+ * entries posted after `knownAtBefore` and at or before `knownAt`, i.e. the
+ * entries that explain the difference between two snapshots of the same report.
  *
  * ## Date semantics
  *
@@ -38,6 +44,10 @@
  * entry's effective date, so a report as of 31 October can change if a
  * correction is later posted with that original date. This is consistent with
  * standard accrual-basis accounting.
+ *
+ * Adding `knownAt` limits further: only entries whose `postedAt` is at or
+ * before `knownAt` are considered. That lets you reproduce the report exactly
+ * as it was first seen.
  */
 import type { JournalEntry } from '../model/index.js'
 import { Money } from '../money/index.js'
@@ -57,6 +67,7 @@ async function* scanEntries(
   tenantId: string,
   effectiveBefore?: Date,
   entityId?: string,
+  postedBefore?: Date,
 ): AsyncGenerator<JournalEntry> {
   let afterSeq: number | undefined
   for (;;) {
@@ -66,6 +77,7 @@ async function* scanEntries(
       limit: PAGE,
       ...(afterSeq !== undefined ? { afterSeq } : {}),
       ...(effectiveBefore !== undefined ? { effectiveBefore } : {}),
+      ...(postedBefore !== undefined ? { postedBefore } : {}),
     })
     for (const e of page) yield e
     if (page.length < PAGE) break
@@ -117,16 +129,23 @@ export interface TrialBalanceOptions {
    * Omit for a balance that includes everything posted so far.
    */
   readonly asOf?: Date
+  /**
+   * Reproduce the report as it was known at this instant. Only journal
+   * entries posted at or before this time are included, regardless of their
+   * effective date. When combined with `asOf`, both filters apply.
+   */
+  readonly knownAt?: Date
 }
 
 export async function trialBalance(options: TrialBalanceOptions): Promise<TrialBalanceReport> {
   const { store, tenantId, asOf, entityId } = options
+  const postedBefore = options.knownAt !== undefined ? new Date(options.knownAt.getTime() + 1) : undefined
 
   // key: `account\0asset/decimals`
   interface Slot { totalDebits: bigint; totalCredits: bigint; account: string; asset: string; decimals: number }
   const slots = new Map<string, Slot>()
 
-  for await (const entry of scanEntries(store, tenantId, asOf, entityId)) {
+  for await (const entry of scanEntries(store, tenantId, asOf, entityId, postedBefore)) {
     for (const line of linesFor(entry, entityId)) {
       const key = `${line.account}\0${line.amount.asset}/${line.amount.decimals}`
       let slot = slots.get(key)
@@ -199,15 +218,21 @@ export interface AccountLedgerOptions {
   readonly from?: Date
   /** End of the range (exclusive). */
   readonly to?: Date
+  /**
+   * Reproduce the ledger as it was known at this instant. Only journal
+   * entries posted at or before this time are included.
+   */
+  readonly knownAt?: Date
 }
 
 export async function accountLedger(options: AccountLedgerOptions): Promise<AccountLedgerReport> {
   const { store, tenantId, entityId, account, asset } = options
+  const postedBefore = options.knownAt !== undefined ? new Date(options.knownAt.getTime() + 1) : undefined
 
   // --- Opening balance: sum everything before `from` ---
   let openingBalance = 0n
   if (options.from !== undefined) {
-    for await (const entry of scanEntries(store, tenantId, options.from, entityId)) {
+    for await (const entry of scanEntries(store, tenantId, options.from, entityId, postedBefore)) {
       for (const line of linesFor(entry, entityId)) {
         if (line.account !== account || line.amount.asset !== asset) continue
         openingBalance += signedRaw(line.side, line.amount.raw)
@@ -219,7 +244,7 @@ export async function accountLedger(options: AccountLedgerOptions): Promise<Acco
   const ledgerLines: LedgerEntryLine[] = []
   let runningBalance = openingBalance
 
-  for await (const entry of scanEntries(store, tenantId, options.to, entityId)) {
+  for await (const entry of scanEntries(store, tenantId, options.to, entityId, postedBefore)) {
     if (options.from !== undefined && entry.effectiveAt.getTime() < options.from.getTime()) continue
     for (const line of linesFor(entry, entityId)) {
       if (line.account !== account || line.amount.asset !== asset) continue
@@ -276,6 +301,11 @@ export interface BalanceSheetOptions {
   /** Balance as of this instant. Omit for all-time. */
   readonly asOf?: Date
   /**
+   * Reproduce the sheet as it was known at this instant. Only journal
+   * entries posted at or before this time are included.
+   */
+  readonly knownAt?: Date
+  /**
    * Explicit kind map for account codes without a standard prefix.
    * Codes that have a standard prefix (assets:, liabilities:, etc.) do not
    * need an entry here.
@@ -290,6 +320,7 @@ export async function balanceSheet(options: BalanceSheetOptions): Promise<Balanc
     tenantId,
     ...(options.entityId === undefined ? {} : { entityId: options.entityId }),
     ...(options.asOf === undefined ? {} : { asOf: options.asOf }),
+    ...(options.knownAt === undefined ? {} : { knownAt: options.knownAt }),
   })
 
   // Group by kind
@@ -402,6 +433,11 @@ export interface IncomeStatementOptions {
   readonly from?: Date
   /** End of period (exclusive). */
   readonly to?: Date
+  /**
+   * Reproduce the statement as it was known at this instant. Only journal
+   * entries posted at or before this time are included.
+   */
+  readonly knownAt?: Date
   readonly kindMap?: AccountKindMap
 }
 
@@ -412,6 +448,7 @@ export async function incomeStatement(options: IncomeStatementOptions): Promise<
     tenantId,
     ...(options.entityId === undefined ? {} : { entityId: options.entityId }),
     ...(options.to === undefined ? {} : { asOf: options.to }),
+    ...(options.knownAt === undefined ? {} : { knownAt: options.knownAt }),
   })
 
   // For income accounts we also need to subtract anything before `from` to get
@@ -423,6 +460,7 @@ export async function incomeStatement(options: IncomeStatementOptions): Promise<
       tenantId,
       ...(options.entityId === undefined ? {} : { entityId: options.entityId }),
       asOf: options.from,
+      ...(options.knownAt === undefined ? {} : { knownAt: options.knownAt }),
     })
   }
 
@@ -468,4 +506,106 @@ export async function incomeStatement(options: IncomeStatementOptions): Promise<
     .sort((a, b) => a.asset.localeCompare(b.asset))
 
   return { from: options.from ?? null, to: options.to ?? null, lines: statLines, netResult }
+}
+
+// ---------------------------------------------------------------------------
+// Report changes (issue #219)
+// ---------------------------------------------------------------------------
+
+/**
+ * One entry that caused the report to change between two `knownAt` snapshots.
+ * The `accountEffects` map shows the net debit/credit impact per
+ * `account\0asset` key — positive means a net debit was added, negative a
+ * net credit.
+ */
+export interface ReportChangeEntry {
+  readonly id: string
+  readonly seq: number
+  readonly kind: string
+  readonly postedAt: Date
+  readonly effectiveAt: Date
+  readonly description: string
+  readonly movementId: string | null
+  /** Net per-account effect (account + '\0' + asset → signed bigint, debit-positive). */
+  readonly accountEffects: Readonly<Record<string, bigint>>
+}
+
+export interface ReportChangesReport {
+  /** The earlier snapshot boundary (entries with postedAt > knownAtBefore). */
+  readonly knownAtBefore: Date | null
+  /** The later snapshot boundary (entries with postedAt ≤ knownAt). */
+  readonly knownAt: Date
+  /** Entries effective within `asOf` that were posted between the two snapshots. */
+  readonly entries: readonly ReportChangeEntry[]
+}
+
+export interface ReportChangesOptions {
+  readonly store: Store
+  readonly tenantId: string
+  readonly entityId?: string
+  /**
+   * The effective-date ceiling for the report being compared (inclusive upper
+   * bound on effectiveAt). Pass the same value as `asOf` for the report you
+   * want to explain. Omit to include all effective dates.
+   */
+  readonly asOf?: Date
+  /**
+   * The later knowledge boundary: entries posted at or before this instant
+   * are included. Required.
+   */
+  readonly knownAt: Date
+  /**
+   * The earlier knowledge boundary: only entries posted after this instant
+   * are returned. Omit to return every entry up to `knownAt`.
+   */
+  readonly knownAtBefore?: Date
+}
+
+export async function reportChanges(options: ReportChangesOptions): Promise<ReportChangesReport> {
+  const { store, tenantId, entityId } = options
+  const postedBefore = new Date(options.knownAt.getTime() + 1)
+
+  const changeEntries: ReportChangeEntry[] = []
+  let afterSeq: number | undefined
+  for (;;) {
+    const page = await store.listJournalEntries({
+      tenantId,
+      ...(entityId === undefined ? {} : { entityId }),
+      limit: PAGE,
+      ...(afterSeq !== undefined ? { afterSeq } : {}),
+      ...(options.asOf !== undefined ? { effectiveBefore: options.asOf } : {}),
+      postedBefore,
+    })
+    for (const entry of page) {
+      // Skip entries that were already in the earlier snapshot
+      if (options.knownAtBefore !== undefined && entry.postedAt.getTime() <= options.knownAtBefore.getTime()) continue
+
+      const accountEffects: Record<string, bigint> = {}
+      for (const line of entityId === undefined ? entry.lines : entry.lines.filter((l) => l.entityId === entityId)) {
+        const key = `${line.account}\0${line.amount.asset}`
+        accountEffects[key] = (accountEffects[key] ?? 0n) + signedRaw(line.side, line.amount.raw)
+      }
+
+      changeEntries.push({
+        id: entry.id,
+        seq: entry.seq,
+        kind: entry.kind,
+        postedAt: entry.postedAt,
+        effectiveAt: entry.effectiveAt,
+        description: entry.description,
+        movementId: entry.movementId,
+        accountEffects: Object.freeze(accountEffects),
+      })
+    }
+    if (page.length < PAGE) break
+    afterSeq = page[page.length - 1]!.seq
+  }
+
+  changeEntries.sort((a, b) => a.seq - b.seq)
+
+  return {
+    knownAtBefore: options.knownAtBefore ?? null,
+    knownAt: options.knownAt,
+    entries: Object.freeze(changeEntries),
+  }
 }

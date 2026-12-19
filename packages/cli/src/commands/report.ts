@@ -13,6 +13,7 @@ import {
   incomeStatement,
   trialBalance,
   agingReport,
+  reportChanges,
   costBasis,
   parseAsset,
   journalCsvCell,
@@ -44,7 +45,7 @@ function shortAsset(asset: string): string {
 export const report: Command = {
   name: 'report',
   summary: 'Trial balance, account ledger, balance sheet, income statement, aging, and gains',
-  usage: '<trial-balance|ledger|balance-sheet|income|aging|gains> [options]',
+  usage: '<trial-balance|ledger|balance-sheet|income|aging|changes|gains> [options]',
   help: `Run accounting reports.
 
 Subcommands:
@@ -53,10 +54,13 @@ Subcommands:
   balance-sheet        Assets, liabilities, equity + current earnings as of --as-of
   income               Income and expense accounts for a period
   aging                Aging of open expectations and unexplained money as of --as-of
+  changes              Journal entries that changed the report between two --known-at snapshots
   gains                Realised gains and open lots for a period (--from and --to)
 
 Options:
-  --as-of <date>       Balance as of this instant (trial-balance, balance-sheet, aging)
+  --as-of <date>       Balance as of this instant (trial-balance, balance-sheet, aging, changes)
+  --known-at <date>    Reproduce the report as it was known at this instant (all reports)
+  --known-at-before <date>  Earlier snapshot boundary for the changes report
   --account <code>     Account code (ledger, gains)
   --asset <id>         Asset id, e.g. "native" or "USDC:GA5Z..." (ledger, gains)
   --entity <id>        Only lines belonging to this entity
@@ -69,6 +73,8 @@ ${COMMON_HELP}`,
   options: {
     ...COMMON,
     'as-of': { type: 'string' },
+    'known-at': { type: 'string' },
+    'known-at-before': { type: 'string' },
     account: { type: 'string' },
     asset: { type: 'string' },
     entity: { type: 'string' },
@@ -84,11 +90,12 @@ ${COMMON_HELP}`,
     const isJson = flag(args, 'json')
     const entityId = string(args, 'entity')
     const entity = entityId === undefined ? {} : { entityId }
+    const knownAt = date(args, 'known-at')
 
     if (sub === 'trial-balance') {
       const asOf = date(args, 'as-of')
       return withStore(args, io, async (store) => {
-        const report = await trialBalance({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...entity })
+        const report = await trialBalance({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...(knownAt !== undefined ? { knownAt } : {}), ...entity })
         if (isJson) {
           await write(io.stdout, json({
             balanced: report.balanced,
@@ -127,7 +134,7 @@ ${COMMON_HELP}`,
       const from = date(args, 'from')
       const to = date(args, 'to')
       return withStore(args, io, async (store) => {
-        const ledger = await accountLedger({ store, tenantId, account, asset: assetId, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }), ...entity })
+        const ledger = await accountLedger({ store, tenantId, account, asset: assetId, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }), ...(knownAt !== undefined ? { knownAt } : {}), ...entity })
         if (isJson) {
           await write(io.stdout, json({
             account: ledger.account,
@@ -171,7 +178,7 @@ ${COMMON_HELP}`,
     if (sub === 'balance-sheet') {
       const asOf = date(args, 'as-of')
       return withStore(args, io, async (store) => {
-        const bs = await balanceSheet({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...entity })
+        const bs = await balanceSheet({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...(knownAt !== undefined ? { knownAt } : {}), ...entity })
         if (isJson) {
           await write(io.stdout, json({
             asOf: bs.asOf?.toISOString() ?? null,
@@ -204,7 +211,7 @@ ${COMMON_HELP}`,
       const from = date(args, 'from')
       const to = date(args, 'to')
       return withStore(args, io, async (store) => {
-        const stmt = await incomeStatement({ store, tenantId, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }), ...entity })
+        const stmt = await incomeStatement({ store, tenantId, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }), ...(knownAt !== undefined ? { knownAt } : {}), ...entity })
         if (isJson) {
           await write(io.stdout, json({
             from: stmt.from?.toISOString() ?? null,
@@ -521,6 +528,62 @@ ${COMMON_HELP}`,
       })
     }
 
-    throw new UsageError(`Unknown report type ${JSON.stringify(sub)}. Use trial-balance, ledger, balance-sheet, income, aging or gains.`)
+    if (sub === 'changes') {
+      if (knownAt === undefined) throw new UsageError('changes requires --known-at <date>.')
+      const asOf = date(args, 'as-of')
+      const knownAtBefore = date(args, 'known-at-before')
+      return withStore(args, io, async (store) => {
+        const result = await reportChanges({
+          store,
+          tenantId,
+          knownAt,
+          ...(asOf !== undefined ? { asOf } : {}),
+          ...(knownAtBefore !== undefined ? { knownAtBefore } : {}),
+          ...entity,
+        })
+        if (isJson) {
+          await write(io.stdout, json({
+            knownAtBefore: result.knownAtBefore?.toISOString() ?? null,
+            knownAt: result.knownAt.toISOString(),
+            entries: result.entries.map((e) => ({
+              id: e.id,
+              seq: e.seq,
+              kind: e.kind,
+              postedAt: e.postedAt.toISOString(),
+              effectiveAt: e.effectiveAt.toISOString(),
+              description: e.description,
+              movementId: e.movementId,
+              accountEffects: Object.fromEntries(
+                Object.entries(e.accountEffects).map(([k, v]) => [k, v.toString()]),
+              ),
+            })),
+          }))
+        } else {
+          const label = knownAtBefore !== undefined
+            ? `Changes between ${knownAtBefore.toISOString().slice(0, 19)}Z and ${knownAt.toISOString().slice(0, 19)}Z`
+            : `Changes up to ${knownAt.toISOString().slice(0, 19)}Z`
+          await write(io.stdout, `\n${label}\n`)
+          if (result.entries.length === 0) {
+            await write(io.stdout, 'No changes in this window.\n')
+          } else {
+            const rows: string[][] = [['Seq', 'Kind', 'Posted', 'Effective', 'Description', 'Movement']]
+            for (const e of result.entries) {
+              rows.push([
+                String(e.seq),
+                e.kind,
+                e.postedAt.toISOString().slice(0, 10),
+                e.effectiveAt.toISOString().slice(0, 10),
+                e.description.slice(0, 50),
+                e.movementId?.slice(0, 8) ?? '',
+              ])
+            }
+            await write(io.stdout, table(rows))
+          }
+        }
+        return 0
+      })
+    }
+
+    throw new UsageError(`Unknown report type ${JSON.stringify(sub)}. Use trial-balance, ledger, balance-sheet, income, aging, changes or gains.`)
   },
 }
