@@ -52,6 +52,7 @@ import type {
 import type { Money } from '../money/index.js'
 import type { AssetId } from '../money/index.js'
 import type { EventQuery, OutboxEvent, PruneEventsResult } from './events.js'
+import type { SchemaCheckResult } from './schema-manifest.js'
 import type { Schedule, ScheduleQuery } from '../model/index.js'
 export type { DecisionQuery, NewDecisionSnapshot }
 import type {
@@ -115,6 +116,11 @@ export interface AllocationQuery {
   readonly movementIds?: readonly string[]
   readonly expectationId?: string
   readonly expectationIds?: readonly string[]
+}
+
+export interface SumAllocationsQuery {
+  readonly tenantId: string
+  readonly expectationIds: readonly string[]
 }
 
 export interface ExceptionQuery {
@@ -289,6 +295,8 @@ export interface StoreReader extends JournalReader {
   getSchedule(tenantId: string, id: string): Promise<Schedule | null>
   listSchedules(query: ScheduleQuery): Promise<Schedule[]>
   listAllocations(query: AllocationQuery): Promise<Allocation[]>
+  /** Sum allocated raw amounts per expectation id, computed by the store. */
+  sumAllocations(query: SumAllocationsQuery): Promise<Map<string, bigint>>
   /** The recorded decision for a movement, including exceptions and ignores. */
   getDecision(tenantId: string, movementId: string): Promise<DecisionRecord | null>
   /** Decisions in decision order, bounded by an optional time range and limit. */
@@ -408,6 +416,8 @@ export interface StoreTx extends StoreReader, JournalTx {
 
   /** Fails with `expectation_reference_unique` if the reference is taken in this tenant. */
   insertExpectation(expectation: NewExpectation): Promise<Expectation>
+  /** Insert multiple expectations atomically. One invalid item fails the whole batch and names its index. */
+  insertExpectations(batch: readonly NewExpectation[]): Promise<Expectation[]>
   insertSchedule(schedule: NewSchedule): Promise<Schedule>
   endSchedule(tenantId: string, id: string, endedAt: Date): Promise<Schedule>
 
@@ -550,6 +560,8 @@ export interface MigratableStore extends Store {
   /** Apply any pending migrations. */
   migrate(): Promise<void>
   schemaVersion(): Promise<SchemaVersion>
+  /** Compare the live database schema against the expected manifest. */
+  checkSchema(): Promise<SchemaCheckResult>
 }
 
 export type ConstraintName =
@@ -626,5 +638,28 @@ export class TransactionClosedError extends StoreError {
   constructor() {
     super('TX_CLOSED', 'This transaction has already committed or rolled back.')
     this.name = 'TransactionClosedError'
+  }
+}
+
+export class SchemaVersionError extends Error {
+  constructor(
+    public readonly current: number,
+    public readonly latest: number,
+    message = `Database schema version ${current} is newer than this version of nostro supports (${latest}). Upgrade nostro; nothing was changed.`,
+  ) {
+    super(message)
+    this.name = 'SchemaVersionError'
+  }
+}
+
+export class SchemaChecksumError extends Error {
+  constructor(
+    public readonly migration: number,
+    public readonly expected: string,
+    public readonly actual: string,
+    message = `Migration ${migration} checksum mismatch (expected ${expected}, got ${actual}). The migration may have been edited after it was applied.`,
+  ) {
+    super(message)
+    this.name = 'SchemaChecksumError'
   }
 }

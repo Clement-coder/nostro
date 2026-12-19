@@ -184,6 +184,18 @@ PostgreSQL checks it again itself at COMMIT, and `doctor()` re-checks what is st
 - Not a wallet, not a payment initiator, not an indexer-as-a-service.
 - No floats. Ever. Amounts are integer raw units plus decimals; `Money` rejects `number` at runtime.
 
+## Moving from SQLite to PostgreSQL or MySQL
+
+Stop writers on the source database, dump one tenant as streaming NDJSON, and load it into a migrated target database:
+
+```sh
+nostro dump --db sqlite:./nostro.db --tenant acme --output acme.ndjson
+nostro migrate --db postgres://user:pass@localhost:5432/nostro
+nostro load acme.ndjson --db postgres://user:pass@localhost:5432/nostro
+```
+
+API keys are never dumped (`nostro load` reports how many were left out); issue new keys on the target with `nostro keys create`. Webhook consumer positions are translated automatically; any `seq` cursor saved externally by an API client (`?after=`) is not valid on the target. See [docs/dump-and-load.md](./docs/dump-and-load.md).
+
 ## Roadmap
 
 | Version | Scope | State |

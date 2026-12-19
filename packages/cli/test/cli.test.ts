@@ -143,6 +143,42 @@ describe('nostro migrate', () => {
     expect(stderr).toMatch(new RegExp(`schema version 99, newer than this nostro understands \\(${SQLITE_MIGRATIONS.length}\\)\\. Upgrade @nostro-labs/cli; nothing was changed`))
   })
 
+  it('checks the live schema with --check and exits 1 on differences without repairing', async () => {
+    const cwd = await migrated()
+    const ok = await nostro(cwd, ['migrate', '--check'])
+    expect(ok.code).toBe(0)
+    expect(ok.stdout).toContain('schema is intact')
+
+    const db = new Database(join(cwd, 'nostro.db'))
+    db.exec('DROP TRIGGER events_no_delete')
+    db.close()
+
+    const bad = await nostro(cwd, ['migrate', '--check'])
+    expect(bad.code).toBe(1)
+    expect(bad.stderr).toContain('events.events_no_delete')
+
+    // Verify --check did not repair the trigger
+    const dbCheck = new Database(join(cwd, 'nostro.db'), { readonly: true })
+    expect(dbCheck.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'events_no_delete'").get()).toBeUndefined()
+    dbCheck.close()
+  })
+
+  it('dumps a tenant to NDJSON and loads it into a fresh database, reporting omitted API keys', async () => {
+    const srcCwd = await migrated()
+    await nostro(srcCwd, ['expect', 'INV-DUMP', '--account', A, '--amount', '25', '--tenant', 'acme'])
+    await nostro(srcCwd, ['keys', 'create', '--tenant', 'acme', '--label', 'ci'])
+
+    const dumpFile = join(srcCwd, 'acme.ndjson')
+    const dumped = await nostro(srcCwd, ['dump', '--tenant', 'acme', '--output', dumpFile])
+    expect(dumped.code).toBe(0)
+
+    const dstCwd = await migrated()
+    const loaded = await nostro(dstCwd, ['load', dumpFile])
+    expect(loaded.code).toBe(0)
+    expect(loaded.stdout).toContain('Loaded tenant acme')
+    expect(loaded.stdout).toContain('Left out 1 API key(s)')
+  })
+
   it('refuses an in-memory database, which would vanish when it exits', async () => {
     for (const db of [':memory:', 'sqlite:']) {
       expect(await nostro(workspace(), ['migrate', '--db', db])).toMatchObject({
