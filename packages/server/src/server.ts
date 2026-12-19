@@ -267,6 +267,9 @@ export function createServer(options: ServerOptions): FastifyInstance {
     // Reject what the schemas do not name, rather than silently dropping it.
     ajv: { customOptions: { removeAdditional: false } },
   })
+  // Every body this API reads is JSON. Without the default text/plain parser, any other content
+  // type is refused with 415 (unsupported_media_type) instead of failing schema validation.
+  app.removeContentTypeParser('text/plain')
   app.decorateRequest('tenantId', '')
   app.decorateRequest('principal', undefined)
 
