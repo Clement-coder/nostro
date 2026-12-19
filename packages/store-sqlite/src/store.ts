@@ -108,6 +108,7 @@ import {
   Money,
   NotFoundError,
   TransactionClosedError,
+  ValidationError,
   assertValidNewAccountEntity,
   assertValidNewAccountOpening,
   assertValidNewAllocation,
@@ -1434,7 +1435,7 @@ class SqliteTx extends SqliteReader implements StoreTx {
         assertValidNewExpectation(batch[i]!)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        if (err instanceof ValidationError) throw new ValidationError(`expectation at index ${i}: ${msg}`)
+        if (err instanceof ValidationError) throw new ValidationError(`expectation`, `at index ${i}: ${msg}`)
         throw new Error(`expectation at index ${i}: ${msg}`)
       }
     }
@@ -2089,8 +2090,8 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
             )
             break
           case 'account_opening':
-            db.prepare('INSERT INTO account_openings (id, tenant_id, network, account, asset, decimals, amount, effective_at, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
-              rec.data.id, tenantId, rec.data.network, rec.data.account, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), rec.data.effectiveAt.getTime(), rec.data.note, rec.data.createdAt.getTime(),
+            db.prepare('INSERT INTO account_openings (id, tenant_id, network, account, ledger, occurred_at, balances_json, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+              rec.data.id, tenantId, rec.data.network, rec.data.account, rec.data.ledger, rec.data.occurredAt.getTime(), JSON.stringify(rec.data.balances.map((b) => ({ amount: b.amount.toString(), asset: b.amount.asset, decimals: b.amount.decimals, lastModifiedLedger: b.lastModifiedLedger }))), rec.data.note, rec.data.createdAt.getTime(),
             )
             break
           case 'watched_account':
@@ -2153,13 +2154,13 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
             )
             break
           case 'movement_valuation':
-            db.prepare('INSERT INTO movement_valuations (id, tenant_id, movement_id, base_asset, base_decimals, base_amount, rate, rate_source, valued_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
-              rec.data.id, tenantId, rec.data.movementId, rec.data.baseAsset, rec.data.baseAmount.decimals, rec.data.baseAmount.raw.toString(), rec.data.rate, rec.data.rateSource, rec.data.valuedAt.getTime(), rec.data.createdAt.getTime(),
+            db.prepare('INSERT INTO movement_valuations (tenant_id, movement_id, reporting_asset, price_numerator, price_denominator, price_source, price_timestamp, value_asset, value_decimals, value_amount, valued_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+              tenantId, rec.data.movementId, rec.data.reportingAsset, rec.data.priceNumerator.toString(), rec.data.priceDenominator.toString(), rec.data.priceSource, rec.data.priceTimestamp.getTime(), rec.data.value.asset, rec.data.value.decimals, rec.data.value.raw.toString(), rec.data.valuedAt.getTime(),
             )
             break
           case 'journal_period':
-            db.prepare('INSERT INTO journal_period_actions (tenant_id, action, closed_through, note, reason, created_at) VALUES (?, ?, ?, ?, NULL, ?)').run(
-              tenantId, 'close', rec.data.closedThrough.getTime(), rec.data.note, rec.data.closedAt.getTime(),
+            db.prepare('INSERT INTO journal_period_actions (tenant_id, action, closed_through, note, reason, accepted_open, blocker_counts, created_at) VALUES (?, \'close\', ?, ?, NULL, NULL, \'{}\', ?)').run(
+              tenantId, rec.data.through.getTime(), rec.data.note, rec.data.closedAt.getTime(),
             )
             break
           case 'journal_entry': {

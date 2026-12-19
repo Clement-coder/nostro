@@ -794,16 +794,6 @@ interface SyncDbRow {
   last_error_at: Date | null
 }
 
-/** Blocker counts arrive as parsed JSON (jsonb): keep non-negative integers only. */
-function periodBlockerCounts(raw: unknown): Readonly<Record<string, number>> {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
-  const out: Record<string, number> = {}
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof value === 'number' && Number.isInteger(value) && value >= 0) out[key] = value
-  }
-  return out
-}
-
 const toApiKey = (r: ApiKeyDbRow): ApiKeyRow => ({
   id: r.id,
   tenantId: r.tenant_id,
@@ -832,6 +822,16 @@ const isUniqueViolation = (err: unknown, constraint: string): boolean =>
   err instanceof Error &&
   (err as { code?: string }).code === '23505' &&
   (err as { constraint?: string }).constraint === constraint
+
+/** Blocker counts arrive as parsed JSON (jsonb): keep non-negative integers only. */
+function periodBlockerCounts(raw: unknown): Readonly<Record<string, number>> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
+  const out: Record<string, number> = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 0) out[key] = value
+  }
+  return out
+}
 
 class PgTx extends PgReader implements StoreTx {
   private open = true
@@ -1338,7 +1338,7 @@ class PgTx extends PgReader implements StoreTx {
     const entityKey = (tenantId: string, id: string) => `${tenantId}\0${id}`
     const entityChecks = new Map<string, { tenant_id: string; id: string }>()
     for (let i = 0; i < batch.length; i++) {
-      const entityId = entityIds[i]
+      const entityId = entityIds[i] ?? null
       if (entityId !== null) {
         const k = entityKey(batch[i]!.tenantId, entityId)
         if (!entityChecks.has(k)) entityChecks.set(k, { tenant_id: batch[i]!.tenantId, id: entityId })
@@ -1533,7 +1533,7 @@ class PgTx extends PgReader implements StoreTx {
         assertValidNewExpectation(batch[i]!)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        if (err instanceof ValidationError) throw new ValidationError(`expectation at index ${i}: ${msg}`)
+        if (err instanceof ValidationError) throw new ValidationError(`expectation`, `at index ${i}: ${msg}`)
         throw new Error(`expectation at index ${i}: ${msg}`)
       }
     }
@@ -2427,8 +2427,8 @@ export class PostgresStore extends PgReader implements MigratableStore, Loadable
             ])
             break
           case 'account_opening':
-            await exec(`INSERT INTO ${this.s}.account_openings (id, tenant_id, network, account, asset, decimals, amount, effective_at, note, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, [
-              rec.data.id, tenantId, rec.data.network, rec.data.account, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), rec.data.effectiveAt, rec.data.note, rec.data.createdAt,
+            await exec(`INSERT INTO ${this.s}.account_openings (id, tenant_id, network, account, ledger, occurred_at, balances_json, note, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [
+              rec.data.id, tenantId, rec.data.network, rec.data.account, rec.data.ledger, rec.data.occurredAt, JSON.stringify(rec.data.balances.map((b) => ({ amount: b.amount.toString(), asset: b.amount.asset, decimals: b.amount.decimals, lastModifiedLedger: b.lastModifiedLedger }))), rec.data.note, rec.data.createdAt,
             ])
             break
           case 'watched_account':
@@ -2493,13 +2493,13 @@ export class PostgresStore extends PgReader implements MigratableStore, Loadable
             ])
             break
           case 'movement_valuation':
-            await exec(`INSERT INTO ${this.s}.movement_valuations (id, tenant_id, movement_id, base_asset, base_decimals, base_amount, rate, rate_source, valued_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, [
-              rec.data.id, tenantId, rec.data.movementId, rec.data.baseAsset, rec.data.baseAmount.decimals, rec.data.baseAmount.raw.toString(), rec.data.rate, rec.data.rateSource, rec.data.valuedAt, rec.data.createdAt,
+            await exec(`INSERT INTO ${this.s}.movement_valuations (tenant_id, movement_id, reporting_asset, price_n, price_d, price_source, price_timestamp, decimals, value, valued_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, [
+              tenantId, rec.data.movementId, rec.data.reportingAsset, rec.data.priceNumerator.toString(), rec.data.priceDenominator.toString(), rec.data.priceSource, rec.data.priceTimestamp, rec.data.value.decimals, rec.data.value.raw.toString(), rec.data.valuedAt,
             ])
             break
           case 'journal_period':
-            await exec(`INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, created_at) VALUES ($1, 'close', $2, $3, NULL, $4)`, [
-              tenantId, rec.data.closedThrough, rec.data.note, rec.data.closedAt,
+            await exec(`INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, accepted_open, blocker_counts, created_at) VALUES ($1, 'close', $2, $3, NULL, NULL, '{}'::jsonb, $4)`, [
+              tenantId, rec.data.through, rec.data.note, rec.data.closedAt,
             ])
             break
           case 'journal_entry': {

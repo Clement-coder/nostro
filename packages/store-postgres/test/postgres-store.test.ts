@@ -649,7 +649,7 @@ if (pool === undefined) {
       })
 
       it('writes batches of 1, 10 and 200 movements and expectations with a flat number of statements and no pg deprecation warnings', async () => {
-        const store = await freshStore()
+        await freshStore()
         const warnings: string[] = []
         const onWarning = (w: Error) => warnings.push(w.message)
         process.on('warning', onWarning)

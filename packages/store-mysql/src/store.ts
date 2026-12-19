@@ -1318,7 +1318,7 @@ class MysqlTx extends MysqlReader implements StoreTx {
     const entityKey = (tenantId: string, id: string) => `${tenantId}\0${id}`
     const entityChecks = new Map<string, [string, string]>()
     for (let i = 0; i < batch.length; i++) {
-      const entityId = entityIds[i]
+      const entityId = entityIds[i] ?? null
       if (entityId !== null) {
         const k = entityKey(batch[i]!.tenantId, entityId)
         if (!entityChecks.has(k)) entityChecks.set(k, [batch[i]!.tenantId, entityId])
@@ -1502,7 +1502,7 @@ class MysqlTx extends MysqlReader implements StoreTx {
         assertValidNewExpectation(batch[i]!)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        if (err instanceof ValidationError) throw new ValidationError(`expectation at index ${i}: ${msg}`)
+        if (err instanceof ValidationError) throw new ValidationError(`expectation`, `at index ${i}: ${msg}`)
         throw new Error(`expectation at index ${i}: ${msg}`)
       }
     }
@@ -2305,8 +2305,8 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
             ])
             break
           case 'account_opening':
-            await exec(`INSERT INTO ${this.s}.account_openings (id, tenant_id, network, account, asset, decimals, amount, effective_at, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-              rec.data.id, tenantId, rec.data.network, rec.data.account, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), rec.data.effectiveAt, rec.data.note, rec.data.createdAt,
+            await exec(`INSERT INTO ${this.s}.account_openings (id, tenant_id, network, account, ledger, occurred_at, balances_json, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.network, rec.data.account, rec.data.ledger, rec.data.occurredAt, JSON.stringify(rec.data.balances.map((b) => ({ amount: b.amount.toString(), asset: b.amount.asset, decimals: b.amount.decimals, lastModifiedLedger: b.lastModifiedLedger }))), rec.data.note, rec.data.createdAt,
             ])
             break
           case 'watched_account':
@@ -2371,21 +2371,21 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
             ])
             break
           case 'movement_valuation':
-            await exec(`INSERT INTO ${this.s}.movement_valuations (id, tenant_id, movement_id, base_asset, base_decimals, base_amount, rate, rate_source, valued_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-              rec.data.id, tenantId, rec.data.movementId, rec.data.baseAsset, rec.data.baseAmount.decimals, rec.data.baseAmount.raw.toString(), rec.data.rate, rec.data.rateSource, rec.data.valuedAt, rec.data.createdAt,
+            await exec(`INSERT INTO ${this.s}.movement_valuations (tenant_id, movement_id, reporting_asset, price_n, price_d, price_source, price_timestamp, decimals, value, valued_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              tenantId, rec.data.movementId, rec.data.reportingAsset, rec.data.priceNumerator.toString(), rec.data.priceDenominator.toString(), rec.data.priceSource, rec.data.priceTimestamp, rec.data.value.decimals, rec.data.value.raw.toString(), rec.data.valuedAt,
             ])
             break
           case 'journal_period':
-            await exec(`INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, created_at) VALUES (?, 'close', ?, ?, NULL, ?)`, [
-              tenantId, rec.data.closedThrough, rec.data.note, rec.data.closedAt,
+            await exec(`INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, accepted_open, blocker_counts, created_at) VALUES (?, 'close', ?, ?, NULL, NULL, '{}', ?)`, [
+              tenantId, rec.data.through, rec.data.note, rec.data.closedAt,
             ])
             break
           case 'journal_entry': {
             await exec(`INSERT INTO ${this.s}.journal_entries (id, tenant_id, movement_id, posting_no, kind, effective_at, posted_at, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [
               rec.data.id, tenantId, rec.data.movementId, rec.data.postingNo, rec.data.kind, rec.data.effectiveAt, rec.data.postedAt, rec.data.description,
             ])
-            const rows = await exec<{ seq: number }>(`SELECT seq FROM ${this.s}.journal_entries WHERE id = ?`, [rec.data.id])
-            journalSeqMap.set(rec.data.seq, Number(rows[0]!.seq))
+            const seqRowsJ = await exec(`SELECT seq FROM ${this.s}.journal_entries WHERE id = ?`, [rec.data.id])
+            journalSeqMap.set(rec.data.seq, Number(((seqRowsJ[0] as unknown) as { seq: number }).seq))
             for (let idx = 0; idx < rec.data.lines.length; idx++) {
               const line = rec.data.lines[idx]!
               await exec(`INSERT INTO ${this.s}.journal_lines (entry_id, line_no, tenant_id, account, entity_id, role, side, asset, decimals, amount, expectation_id, exception_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
@@ -2406,8 +2406,8 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
             await exec(`INSERT INTO ${this.s}.events (id, tenant_id, type, subject_id, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)`, [
               rec.data.id, tenantId, rec.data.type, rec.data.subjectId, JSON.stringify(rec.data.payload), rec.data.createdAt,
             ])
-            const rows = await exec<{ seq: number }>(`SELECT seq FROM ${this.s}.events WHERE id = ?`, [rec.data.id])
-            eventSeqMap.set(rec.data.seq, Number(rows[0]!.seq))
+            const seqRowsE = await exec(`SELECT seq FROM ${this.s}.events WHERE id = ?`, [rec.data.id])
+            eventSeqMap.set(rec.data.seq, Number(((seqRowsE[0] as unknown) as { seq: number }).seq))
             break
           }
           case 'event_prune_state':

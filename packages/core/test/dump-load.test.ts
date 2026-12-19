@@ -6,7 +6,6 @@ import {
   deliverWebhooks,
   doctor,
   dumpTenant,
-  eventCursorKey,
   loadTenant,
   reconcile,
 } from '../src/index.js'

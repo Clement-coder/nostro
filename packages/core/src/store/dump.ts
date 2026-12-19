@@ -38,7 +38,7 @@ import {
   scheduleFromJson,
   scheduleJson,
 } from '../model/json.js'
-import { Money } from '../money/index.js'
+import { Money, parseAsset } from '../money/index.js'
 import { checkMovement } from '../invariants/movement.js'
 import type { DeliveryAttempt, Rewind } from './delivery.js'
 import type { OutboxEvent } from './events.js'
@@ -144,10 +144,14 @@ function serializeRecord(record: DumpRecord): unknown {
         id: record.data.id,
         network: record.data.network,
         account: record.data.account,
-        amount: record.data.amount.toString(),
-        asset: record.data.amount.asset,
-        decimals: record.data.amount.decimals,
-        effectiveAt: record.data.effectiveAt.toISOString(),
+        ledger: record.data.ledger,
+        occurredAt: record.data.occurredAt.toISOString(),
+        balances: record.data.balances.map((b) => ({
+          amount: b.amount.toString(),
+          asset: b.amount.asset,
+          decimals: b.amount.decimals,
+          lastModifiedLedger: b.lastModifiedLedger,
+        })),
         note: record.data.note,
         createdAt: record.data.createdAt.toISOString(),
       }
@@ -199,18 +203,19 @@ function serializeRecord(record: DumpRecord): unknown {
       }
     case 'movement_valuation':
       return {
-        id: record.data.id,
         movementId: record.data.movementId,
-        baseAsset: record.data.baseAsset,
-        baseAmount: record.data.baseAmount.toString(),
-        baseDecimals: record.data.baseAmount.decimals,
-        rate: record.data.rate,
-        rateSource: record.data.rateSource,
+        reportingAsset: record.data.reportingAsset,
+        priceNumerator: record.data.priceNumerator.toString(),
+        priceDenominator: record.data.priceDenominator.toString(),
+        priceSource: record.data.priceSource,
+        priceTimestamp: record.data.priceTimestamp.toISOString(),
+        value: record.data.value.toString(),
+        valueAsset: record.data.value.asset,
+        valueDecimals: record.data.value.decimals,
         valuedAt: record.data.valuedAt.toISOString(),
-        createdAt: record.data.createdAt.toISOString(),
       }
     case 'journal_period':
-      return { closedThrough: record.data.closedThrough.toISOString(), closedAt: record.data.closedAt.toISOString(), note: record.data.note }
+      return { through: record.data.through.toISOString(), closedAt: record.data.closedAt.toISOString(), note: record.data.note }
     case 'journal_entry':
       return journalEntryJson(record.data)
     case 'export_batch':
@@ -255,6 +260,7 @@ function serializeRecord(record: DumpRecord): unknown {
     case 'rewind':
       return {
         id: record.data.id,
+        seq: record.data.seq,
         consumer: record.data.consumer,
         fromSeq: record.data.fromSeq,
         toSeq: record.data.toSeq,
@@ -278,8 +284,12 @@ function deserializeRecord(kind: DumpRecordType, raw: any, tenantId: string): Du
           tenantId,
           network: raw.network,
           account: raw.account,
-          amount: Money.parse(raw.amount, raw.asset, raw.decimals),
-          effectiveAt: new Date(raw.effectiveAt),
+          ledger: raw.ledger,
+          occurredAt: new Date(raw.occurredAt),
+          balances: (raw.balances ?? []).map((b: { amount: string; asset: string; decimals: number; lastModifiedLedger: number | null }) => ({
+            amount: Money.parse(b.amount, parseAsset(b.asset), b.decimals),
+            lastModifiedLedger: b.lastModifiedLedger ?? null,
+          })),
           note: raw.note ?? null,
           createdAt: new Date(raw.createdAt),
         },
@@ -352,19 +362,19 @@ function deserializeRecord(kind: DumpRecordType, raw: any, tenantId: string): Du
       return {
         kind,
         data: {
-          id: raw.id,
           tenantId,
           movementId: raw.movementId,
-          baseAsset: raw.baseAsset,
-          baseAmount: Money.parse(raw.baseAmount, raw.baseAsset, raw.baseDecimals),
-          rate: raw.rate,
-          rateSource: raw.rateSource,
+          reportingAsset: parseAsset(raw.reportingAsset),
+          priceNumerator: BigInt(raw.priceNumerator),
+          priceDenominator: BigInt(raw.priceDenominator),
+          priceSource: raw.priceSource,
+          priceTimestamp: new Date(raw.priceTimestamp),
+          value: Money.parse(raw.value, parseAsset(raw.valueAsset), raw.valueDecimals),
           valuedAt: new Date(raw.valuedAt),
-          createdAt: new Date(raw.createdAt),
         },
       }
     case 'journal_period':
-      return { kind, data: { tenantId, closedThrough: new Date(raw.closedThrough), closedAt: new Date(raw.closedAt), note: raw.note ?? null } }
+      return { kind, data: { tenantId, through: new Date(raw.through), closedAt: new Date(raw.closedAt), note: raw.note ?? null } }
     case 'journal_entry':
       return { kind, data: journalEntryFromJson(raw, tenantId) }
     case 'export_batch':
@@ -424,6 +434,7 @@ function deserializeRecord(kind: DumpRecordType, raw: any, tenantId: string): Du
         kind,
         data: {
           id: raw.id,
+          seq: raw.seq,
           tenantId,
           consumer: raw.consumer,
           fromSeq: raw.fromSeq,
