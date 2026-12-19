@@ -142,7 +142,6 @@ interface PostJournalBody {
   reason: string
   note?: string
   postedBy?: string
-  movementId?: string
   effectiveAt?: string
   lines: {
     account: string
@@ -284,6 +283,10 @@ export function createServer(options: ServerOptions): FastifyInstance {
       problem = new HttpProblem(409, 'consumer_position_conflict', err.message)
     } else if (err instanceof InvalidRewindError) {
       problem = new HttpProblem(422, 'invalid_replay', err.message)
+    } else if (err.statusCode === 413) {
+      problem = new HttpProblem(413, 'body_too_large', 'The request body is larger than this route accepts.')
+    } else if (err.statusCode === 415) {
+      problem = new HttpProblem(415, 'unsupported_media_type', 'Send the body as application/json.')
     } else if (typeof err.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 500) {
       problem = new HttpProblem(400, 'invalid_request', err.message)
     } else {
@@ -434,9 +437,10 @@ export function createServer(options: ServerOptions): FastifyInstance {
         return movementDetail({ store, tenantId, movement })
       })
 
-      v1.get<{ Params: { id: string } }>('/movements/:id/explain', { schema: { params: idParams } }, async ({ tenantId, params }) =>
-        explainMovement({ store, tenantId, movementId: params.id }),
-      )
+      v1.get<{ Params: { id: string } }>('/movements/:id/explain', { schema: { params: idParams } }, async ({ tenantId, params }) => {
+        if ((await store.getMovement(tenantId, params.id)) === null) throw new HttpProblem(404, 'not_found', `No movement ${params.id}.`)
+        return explainMovement({ store, tenantId, movementId: params.id })
+      })
 
       v1.get<{ Querystring: { from?: string; to?: string; threshold?: number; margin?: number; strategy?: string | string[]; limit?: number } }>(
         '/decisions/replay',
@@ -448,7 +452,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
           if (q.strategy !== undefined) {
             options.strategies = (Array.isArray(q.strategy) ? q.strategy : [q.strategy]).map((name) => {
               const strategy = DEFAULT_STRATEGIES.find((s) => s.name === name)
-              if (strategy === undefined) throw invalid(`unknown strategy: ${name}`)
+              if (strategy === undefined) throw new HttpProblem(400, 'invalid_request', `unknown strategy: ${name}`)
               return strategy
             })
           }
@@ -799,7 +803,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
 
       v1.post<{ Body: { mode: 'atomic' | 'row'; decisions: { exceptionId: string; decision: ExceptionDecision }[] } }>(
         '/exceptions/resolve',
-        { schema: { body: batchResolveBody }, preValidation: async (request) => onlyStrings(request.body, '') },
+        { bodyLimit: 2 * 1024 * 1024, schema: { body: batchResolveBody }, preValidation: async (request) => onlyStrings(request.body, '') },
         async ({ tenantId, body }, reply) => {
           try {
             const report = await decideExceptions({ store, tenantId, mode: body.mode, decisions: body.decisions })
@@ -858,7 +862,6 @@ export function createServer(options: ServerOptions): FastifyInstance {
               reason: body.reason,
               ...(body.note !== undefined ? { note: body.note } : {}),
               ...(body.postedBy !== undefined ? { postedBy: body.postedBy } : {}),
-              ...(body.movementId !== undefined ? { movementId: body.movementId } : {}),
               ...(body.effectiveAt !== undefined ? { effectiveAt: new Date(body.effectiveAt) } : {}),
               lines,
             })

@@ -95,3 +95,34 @@ describe('checkSchema', () => {
     expect(checkSchema(expectationBody, good('x', { metadata: { a: 1 } }))).toMatch(/string/)
   })
 })
+
+describe('API contract fixes', () => {
+  it('answers 404 for explaining an unknown movement and 400 for an unknown strategy', async () => {
+    const { server } = app()
+    const explain = await server.inject({ url: '/v1/movements/nope/explain', headers })
+    expect(explain.statusCode).toBe(404)
+    expect(explain.json().code).toBe('not_found')
+    const replay = await server.inject({ url: '/v1/decisions/replay?strategy=nope', headers })
+    expect(replay.statusCode).toBe(400)
+    expect(replay.json().code).toBe('invalid_request')
+  })
+
+  it('answers 413 body_too_large for an oversized body and 415 for a wrong content type', async () => {
+    const { server } = app()
+    const big = await server.inject({ method: 'POST', url: '/v1/expectations', headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify({ reference: 'x'.repeat(100_000) }) })
+    expect(big.statusCode).toBe(413)
+    expect(big.json().code).toBe('body_too_large')
+    const text = await server.inject({ method: 'POST', url: '/v1/expectations', headers: { ...headers, 'content-type': 'text/plain' }, payload: 'x' })
+    expect(text.statusCode).toBe(415)
+    expect(text.json().code).toBe('unsupported_media_type')
+  })
+
+  it('refuses movementId on a manual journal entry as an unknown field, and documents required query parameters', async () => {
+    const { server } = app()
+    const res = await server.inject({ method: 'POST', url: '/v1/journal', headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify({ description: 'd', reason: 'r', movementId: 'm', lines: [] }) })
+    expect(res.statusCode).toBe(400)
+    const doc = (await server.inject({ url: '/v1/openapi.json' })).json()
+    const parameter = doc.paths['/v1/expectations/by-reference'].get.parameters.find((p: { name: string }) => p.name === 'reference')
+    expect(parameter.required).toBe(true)
+  })
+})

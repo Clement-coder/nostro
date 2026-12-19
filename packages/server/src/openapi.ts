@@ -71,8 +71,8 @@ function webhookOp(eventType: string, schemaName: string, summary: string) {
 }
 
 /** Each property of a querystring schema, as an OpenAPI query parameter. */
-function parameters(schema: { properties: Record<string, object> }) {
-  return Object.entries(schema.properties).map(([name, s]) => ({ name, in: 'query', required: false, schema: s }))
+function parameters(schema: { properties: Record<string, object>; required?: readonly string[] }) {
+  return Object.entries(schema.properties).map(([name, s]) => ({ name, in: 'query', required: schema.required?.includes(name) ?? false, schema: s }))
 }
 
 const idParam = (what: string) => ({ name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: `The ${what}'s id.` })
