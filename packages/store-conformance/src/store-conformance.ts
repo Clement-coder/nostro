@@ -20,6 +20,7 @@ import type {
   StoreTx,
 } from '@nostro-labs/nostro'
 import { describeJournalConformance } from './journal-conformance.js'
+import { describeDumpLoadConformance } from './dump-conformance.js'
 import {
   ConsumerPositionConflict,
   ConstraintError,
@@ -87,6 +88,7 @@ export function describeStoreConformance(
   assertContractVersion(options.contractVersion)
   describeRefundConformance(name, makeStore, options)
   describeJournalConformance(name, makeStore, options)
+  describeDumpLoadConformance(name, makeStore, options)
   describe(`Store conformance: ${name}`, () => {
     let store: Store
 

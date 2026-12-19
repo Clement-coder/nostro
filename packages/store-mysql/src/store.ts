@@ -130,6 +130,9 @@ import {
   SchemaVersionError,
   compareSchemaManifest,
   verifyLoadedMovements,
+  eventSeqMapper,
+  isOutboxCursor,
+  oldestFirst,
 } from '@nostro-labs/nostro'
 import type { DumpRecord, LoadableStore } from '@nostro-labs/nostro'
 import type {
@@ -1269,7 +1272,7 @@ class MysqlTx extends MysqlReader implements StoreTx {
     const entityKey = (tenantId: string, id: string) => `${tenantId}\0${id}`
     const entityChecks = new Map<string, [string, string]>()
     for (let i = 0; i < batch.length; i++) {
-      const entityId = entityIds[i]
+      const entityId = entityIds[i]!
       if (entityId !== null) {
         const k = entityKey(batch[i]!.tenantId, entityId)
         if (!entityChecks.has(k)) entityChecks.set(k, [batch[i]!.tenantId, entityId])
@@ -1453,7 +1456,7 @@ class MysqlTx extends MysqlReader implements StoreTx {
         assertValidNewExpectation(batch[i]!)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        if (err instanceof ValidationError) throw new ValidationError(`expectation at index ${i}: ${msg}`)
+        if (err instanceof ValidationError) throw new ValidationError(`expectation at index ${i}`, msg)
         throw new Error(`expectation at index ${i}: ${msg}`)
       }
     }
@@ -2223,8 +2226,8 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
     records: AsyncIterable<DumpRecord> | Iterable<DumpRecord>,
   ): Promise<Record<string, number>> {
     return this.transaction(async (tx) => {
-      const exec = (sql: string, params?: readonly unknown[]) =>
-        (tx as unknown as { run: <R = RowDataPacket[]>(s: string, p?: readonly unknown[]) => Promise<R[]> }).run(sql, params)
+      const exec = <R = RowDataPacket>(sql: string, params?: readonly unknown[]): Promise<R[]> =>
+        (tx as unknown as { run: <T>(s: string, p?: readonly unknown[]) => Promise<T[]> }).run<R>(sql, params)
 
       for (const tbl of ['movements', 'expectations', 'exceptions', 'events', 'journal_entries', 'entities', 'watched_accounts', 'cursors']) {
         const hit = await exec(`SELECT 1 FROM ${this.s}.${tbl} WHERE tenant_id = ? LIMIT 1`, [tenantId])
@@ -2256,8 +2259,8 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
             ])
             break
           case 'account_opening':
-            await exec(`INSERT INTO ${this.s}.account_openings (id, tenant_id, network, account, asset, decimals, amount, effective_at, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-              rec.data.id, tenantId, rec.data.network, rec.data.account, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), rec.data.effectiveAt, rec.data.note, rec.data.createdAt,
+            await exec(`INSERT INTO ${this.s}.account_openings (id, tenant_id, network, account, ledger, occurred_at, balances_json, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.network, rec.data.account, rec.data.ledger, rec.data.occurredAt, JSON.stringify(rec.data.balances.map(storedOpeningBalance)), rec.data.note, rec.data.createdAt,
             ])
             break
           case 'watched_account':
@@ -2266,7 +2269,7 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
             ])
             break
           case 'sync_state':
-            await exec(`INSERT INTO ${this.s}.sync_state (tenant_id, network, source, account, cursor, last_attempt_at, last_success_at, caught_up, last_error, last_error_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+            await exec(`INSERT INTO ${this.s}.sync_state (tenant_id, network, source, account, \`cursor\`, last_attempt_at, last_success_at, caught_up, last_error, last_error_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
               tenantId, rec.data.network, rec.data.source, rec.data.account, rec.data.cursor, rec.data.lastAttemptAt, rec.data.lastSuccessAt, rec.data.caughtUp ? 1 : 0, rec.data.lastError, rec.data.lastErrorAt,
             ])
             break
@@ -2312,7 +2315,7 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
             ])
             break
           case 'internal_transfer_link':
-            await exec(`INSERT INTO ${this.s}.internal_transfer_links (id, tenant_id, network, tx_hash, credit_movement_id, debit_movement_id, same_entity, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [
+            await exec(`INSERT INTO ${this.s}.internal_transfer_links (id, tenant_id, network, tx_hash, movement_a, movement_b, same_entity, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [
               rec.data.id, tenantId, rec.data.network, rec.data.txHash, rec.data.movementIds[0], rec.data.movementIds[1], rec.data.sameEntity ? 1 : 0, rec.data.createdAt,
             ])
             break
@@ -2322,13 +2325,13 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
             ])
             break
           case 'movement_valuation':
-            await exec(`INSERT INTO ${this.s}.movement_valuations (id, tenant_id, movement_id, base_asset, base_decimals, base_amount, rate, rate_source, valued_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-              rec.data.id, tenantId, rec.data.movementId, rec.data.baseAsset, rec.data.baseAmount.decimals, rec.data.baseAmount.raw.toString(), rec.data.rate, rec.data.rateSource, rec.data.valuedAt, rec.data.createdAt,
+            await exec(`INSERT INTO ${this.s}.movement_valuations (tenant_id, movement_id, reporting_asset, price_n, price_d, price_source, price_timestamp, decimals, value, valued_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              tenantId, rec.data.movementId, rec.data.reportingAsset, rec.data.priceNumerator.toString(), rec.data.priceDenominator.toString(), rec.data.priceSource, rec.data.priceTimestamp, rec.data.value.decimals, rec.data.value.raw.toString(), rec.data.valuedAt,
             ])
             break
           case 'journal_period':
             await exec(`INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, created_at) VALUES (?, 'close', ?, ?, NULL, ?)`, [
-              tenantId, rec.data.closedThrough, rec.data.note, rec.data.closedAt,
+              tenantId, rec.data.through, rec.data.note, rec.data.closedAt,
             ])
             break
           case 'journal_entry': {
@@ -2349,8 +2352,8 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
             deferredBatches.push(rec.data)
             break
           case 'accrual_mode':
-            await exec(`INSERT INTO ${this.s}.accrual_modes (tenant_id, enabled, updated_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE enabled = VALUES(enabled), updated_at = VALUES(updated_at)`, [
-              tenantId, rec.data.enabled ? 1 : 0, this.now(),
+            await exec(`INSERT INTO ${this.s}.accrual_modes (tenant_id, active) VALUES (?, ?) ON DUPLICATE KEY UPDATE active = VALUES(active)`, [
+              tenantId, rec.data.enabled ? 1 : 0,
             ])
             break
           case 'event': {
@@ -2376,16 +2379,7 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
         }
       }
 
-      const mapEventSeq = (oldSeq: number): number => {
-        if (oldSeq === 0) return 0
-        const mapped = eventSeqMap.get(oldSeq)
-        if (mapped !== undefined) return mapped
-        let best = 0
-        for (const [o, n] of eventSeqMap) {
-          if (o <= oldSeq) best = n
-        }
-        return best
-      }
+      const mapEventSeq = eventSeqMapper(eventSeqMap)
 
       if (deferredPruneThrough !== null) {
         await exec(`INSERT INTO ${this.s}.event_prune_state (tenant_id, pruned_through) VALUES (?, ?) ON DUPLICATE KEY UPDATE pruned_through = VALUES(pruned_through)`, [
@@ -2393,19 +2387,17 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
         ])
       }
       for (const c of deferredCursors) {
-        const val = c.network === 'event' && c.source === 'webhook'
-          ? String(mapEventSeq(Number(c.value)))
-          : c.value
-        await exec(`INSERT INTO ${this.s}.cursors (tenant_id, network, source, account, \`cursor\`, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE \`cursor\` = VALUES(\`cursor\`)`, [
-          tenantId, c.network, c.source, c.account, val, this.now(),
+        const val = isOutboxCursor(c) ? String(mapEventSeq(Number(c.value))) : c.value
+        await exec(`INSERT INTO ${this.s}.cursors (tenant_id, network, source, account, value) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)`, [
+          tenantId, c.network, c.source, c.account, val,
         ])
       }
-      for (const a of deferredAttempts) {
-        await exec(`INSERT INTO ${this.s}.webhook_delivery_attempts (id, tenant_id, consumer, event_id, event_seq, at, http_status, error, duration_ms, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+      for (const a of oldestFirst(deferredAttempts)) {
+        await exec(`INSERT INTO ${this.s}.webhook_delivery_attempts (id, tenant_id, consumer, event_id, event_seq, attempt_at, http_status, error, duration_ms, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
           a.id, tenantId, a.consumer, a.eventId, mapEventSeq(a.eventSeq), a.at, a.httpStatus, a.error, a.durationMs, a.outcome,
         ])
       }
-      for (const r of deferredRewinds) {
+      for (const r of oldestFirst(deferredRewinds)) {
         await exec(`INSERT INTO ${this.s}.webhook_rewinds (id, tenant_id, consumer, from_seq, to_seq, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
           r.id, tenantId, r.consumer, mapEventSeq(r.fromSeq), mapEventSeq(r.toSeq), r.actor, r.at,
         ])

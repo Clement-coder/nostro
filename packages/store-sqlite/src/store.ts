@@ -146,6 +146,10 @@ import {
   SchemaVersionError,
   compareSchemaManifest,
   verifyLoadedMovements,
+  ValidationError,
+  eventSeqMapper,
+  isOutboxCursor,
+  oldestFirst,
 } from '@nostro-labs/nostro'
 import type { DumpRecord, LoadableStore } from '@nostro-labs/nostro'
 import { MIGRATIONS, MIGRATION_CHECKSUMS, isAcceptedMigrationChecksum } from './schema.js'
@@ -1384,7 +1388,7 @@ class SqliteTx extends SqliteReader implements StoreTx {
         assertValidNewExpectation(batch[i]!)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        if (err instanceof ValidationError) throw new ValidationError(`expectation at index ${i}: ${msg}`)
+        if (err instanceof ValidationError) throw new ValidationError(`expectation at index ${i}`, msg)
         throw new Error(`expectation at index ${i}: ${msg}`)
       }
     }
@@ -2039,8 +2043,8 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
             )
             break
           case 'account_opening':
-            db.prepare('INSERT INTO account_openings (id, tenant_id, network, account, asset, decimals, amount, effective_at, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
-              rec.data.id, tenantId, rec.data.network, rec.data.account, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), rec.data.effectiveAt.getTime(), rec.data.note, rec.data.createdAt.getTime(),
+            db.prepare('INSERT INTO account_openings (id, tenant_id, network, account, ledger, occurred_at, balances_json, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+              rec.data.id, tenantId, rec.data.network, rec.data.account, rec.data.ledger, rec.data.occurredAt.getTime(), JSON.stringify(rec.data.balances.map(storedOpeningBalance)), rec.data.note, rec.data.createdAt.getTime(),
             )
             break
           case 'watched_account':
@@ -2093,7 +2097,7 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
             )
             break
           case 'internal_transfer_link':
-            db.prepare('INSERT INTO internal_transfer_links (id, tenant_id, network, tx_hash, credit_movement_id, debit_movement_id, same_entity, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+            db.prepare('INSERT INTO internal_transfer_links (id, tenant_id, network, tx_hash, movement_a, movement_b, same_entity, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
               rec.data.id, tenantId, rec.data.network, rec.data.txHash, rec.data.movementIds[0], rec.data.movementIds[1], rec.data.sameEntity ? 1 : 0, rec.data.createdAt.getTime(),
             )
             break
@@ -2103,13 +2107,13 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
             )
             break
           case 'movement_valuation':
-            db.prepare('INSERT INTO movement_valuations (id, tenant_id, movement_id, base_asset, base_decimals, base_amount, rate, rate_source, valued_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
-              rec.data.id, tenantId, rec.data.movementId, rec.data.baseAsset, rec.data.baseAmount.decimals, rec.data.baseAmount.raw.toString(), rec.data.rate, rec.data.rateSource, rec.data.valuedAt.getTime(), rec.data.createdAt.getTime(),
+            db.prepare('INSERT INTO movement_valuations (tenant_id, movement_id, reporting_asset, price_n, price_d, price_source, price_timestamp, decimals, value, valued_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+              tenantId, rec.data.movementId, rec.data.reportingAsset, rec.data.priceNumerator.toString(), rec.data.priceDenominator.toString(), rec.data.priceSource, rec.data.priceTimestamp.getTime(), rec.data.value.decimals, rec.data.value.raw.toString(), rec.data.valuedAt.getTime(),
             )
             break
           case 'journal_period':
             db.prepare('INSERT INTO journal_period_actions (tenant_id, action, closed_through, note, reason, created_at) VALUES (?, ?, ?, ?, NULL, ?)').run(
-              tenantId, 'close', rec.data.closedThrough.getTime(), rec.data.note, rec.data.closedAt.getTime(),
+              tenantId, 'close', rec.data.through.getTime(), rec.data.note, rec.data.closedAt.getTime(),
             )
             break
           case 'journal_entry': {
@@ -2128,9 +2132,7 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
             deferredBatches.push(rec.data)
             break
           case 'accrual_mode':
-            db.prepare('INSERT OR REPLACE INTO accrual_modes (tenant_id, enabled, updated_at) VALUES (?, ?, ?)').run(
-              tenantId, rec.data.enabled ? 1 : 0, this.now().getTime(),
-            )
+            db.prepare('INSERT OR REPLACE INTO accrual_modes (tenant_id, active) VALUES (?, ?)').run(tenantId, rec.data.enabled ? 1 : 0)
             break
           case 'event': {
             const row = db.prepare('INSERT INTO events (id, tenant_id, type, subject_id, payload, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING seq').get(
@@ -2154,16 +2156,7 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
         }
       }
 
-      const mapEventSeq = (oldSeq: number): number => {
-        if (oldSeq === 0) return 0
-        const mapped = eventSeqMap.get(oldSeq)
-        if (mapped !== undefined) return mapped
-        let best = 0
-        for (const [o, n] of eventSeqMap) {
-          if (o <= oldSeq) best = n
-        }
-        return best
-      }
+      const mapEventSeq = eventSeqMapper(eventSeqMap)
 
       if (deferredPruneThrough !== null) {
         db.prepare('INSERT OR REPLACE INTO event_prune_state (tenant_id, pruned_through) VALUES (?, ?)').run(
@@ -2171,19 +2164,17 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
         )
       }
       for (const c of deferredCursors) {
-        const val = c.network === 'event' && c.source === 'webhook'
-          ? String(mapEventSeq(Number(c.value)))
-          : c.value
-        db.prepare('INSERT OR REPLACE INTO cursors (tenant_id, network, source, account, cursor, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-          tenantId, c.network, c.source, c.account, val, this.now().getTime(),
+        const val = isOutboxCursor(c) ? String(mapEventSeq(Number(c.value))) : c.value
+        db.prepare('INSERT OR REPLACE INTO cursors (tenant_id, network, source, account, value) VALUES (?, ?, ?, ?, ?)').run(
+          tenantId, c.network, c.source, c.account, val,
         )
       }
-      for (const a of deferredAttempts) {
-        db.prepare('INSERT INTO webhook_delivery_attempts (id, tenant_id, consumer, event_id, event_seq, at, http_status, error, duration_ms, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+      for (const a of oldestFirst(deferredAttempts)) {
+        db.prepare('INSERT INTO webhook_delivery_attempts (id, tenant_id, consumer, event_id, event_seq, attempt_at, http_status, error, duration_ms, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
           a.id, tenantId, a.consumer, a.eventId, mapEventSeq(a.eventSeq), a.at.getTime(), a.httpStatus, a.error, a.durationMs, a.outcome,
         )
       }
-      for (const r of deferredRewinds) {
+      for (const r of oldestFirst(deferredRewinds)) {
         db.prepare('INSERT INTO webhook_rewinds (id, tenant_id, consumer, from_seq, to_seq, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
           r.id, tenantId, r.consumer, mapEventSeq(r.fromSeq), mapEventSeq(r.toSeq), r.actor, r.at.getTime(),
         )
