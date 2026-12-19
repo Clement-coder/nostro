@@ -197,3 +197,42 @@ describe('verifyWebhook', () => {
     }
   })
 })
+
+describe('secret rotation', () => {
+  const OLD = 'o'.repeat(64)
+  const NEW = 'n'.repeat(64)
+  const body = '{"id":"evt-1"}'
+  const t = NOW.getTime() / 1000
+
+  it('signs with both secrets, the old one last, and either secret verifies', () => {
+    const header = signWebhook(NEW, body, t, OLD)
+    const values = header.split(',').filter((p) => p.startsWith('v1='))
+    expect(values).toHaveLength(2)
+    expect(values[0]).toBe(signWebhook(NEW, body, t).split(',')[1])
+    expect(values[1]).toBe(signWebhook(OLD, body, t).split(',')[1])
+    expect(verifyWebhook({ secret: NEW, header, body, now })).toBe(true)
+    expect(verifyWebhook({ secret: OLD, header, body, now })).toBe(true)
+    expect(verifyWebhook({ secret: 'x'.repeat(64), header, body, now })).toBe(false)
+  })
+
+  it('a receiver in the middle of a rotation can list both secrets', () => {
+    const onlyNew = signWebhook(NEW, body, t)
+    const onlyOld = signWebhook(OLD, body, t)
+    expect(verifyWebhook({ secret: NEW, secrets: [OLD], header: onlyNew, body, now })).toBe(true)
+    expect(verifyWebhook({ secret: NEW, secrets: [OLD], header: onlyOld, body, now })).toBe(true)
+  })
+
+  it('after the window only the new secret is signed with, and the old one no longer verifies', () => {
+    const header = signWebhook(NEW, body, t)
+    expect(verifyWebhook({ secret: NEW, header, body, now })).toBe(true)
+    expect(verifyWebhook({ secret: OLD, header, body, now })).toBe(false)
+  })
+
+  it('still refuses a tampered body, a stale timestamp and a malformed second value', () => {
+    const header = signWebhook(NEW, body, t, OLD)
+    expect(verifyWebhook({ secret: NEW, header, body: '{"id":"evt-2"}', now })).toBe(false)
+    expect(verifyWebhook({ secret: NEW, header, body, now: () => new Date(NOW.getTime() + 301_000) })).toBe(false)
+    expect(verifyWebhook({ secret: OLD, header: `${signWebhook(NEW, body, t)},v1=nothex`, body, now })).toBe(false)
+    expect(verifyWebhook({ secret: NEW, header: `${signWebhook(NEW, body, t)},v1=nothex`, body, now })).toBe(true)
+  })
+})
