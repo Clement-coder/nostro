@@ -861,7 +861,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
         },
       )
 
-      v1.get<{ Querystring: { from?: string; to?: string; entityId?: string } }>(
+      v1.get<{ Querystring: { from?: string; to?: string; entityId?: string; inReportingCurrency?: boolean } }>(
         '/journal.csv',
         { schema: { querystring: query.journalCsv } },
         async ({ tenantId, query: q }, reply) => {
@@ -872,6 +872,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
             ...(effectiveFrom === undefined ? {} : { from: effectiveFrom }),
             ...(effectiveBefore === undefined ? {} : { to: effectiveBefore }),
             ...entityFilter(q),
+            ...(q.inReportingCurrency === true ? { inReportingCurrency: true } : {}),
           })
           return reply
             .type('text/csv; charset=utf-8')

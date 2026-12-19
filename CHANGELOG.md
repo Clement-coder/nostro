@@ -5,6 +5,9 @@ before 1.0, a minor version may change the API.
 
 ## Unreleased
 
+- **`--in-reporting-currency` export for CSV, QuickBooks and Xero.** `nostro export --in-reporting-currency --asset <reporting-asset>` converts every journal entry to one reporting currency using the valuations stored by `valueMovements()`. Each entry is rounded independently to 2 decimal places (or `--decimals`) with largest-remainder distribution so debits equal credits in the reporting currency without a rounding account. The CSV gains five new columns: `reporting_asset`, `reporting_debit`, `reporting_credit`, `price`, and `price_source`. Manual entries, openings and account moves without a valuation need `--price <ASSET>=<decimal>` for each foreign asset; these lines show `manual` in `price_source`. In QuickBooks and Xero mode, reporting amounts replace the original amounts, the description gains the original amount and asset, and the single-asset restriction is lifted. `GET /v1/journal.csv?inReportingCurrency=true` gives the CSV form (#221).
+- **Breaking: `value` column is now the line's proportional share.** The `value` column in the standard CSV now contains each line's share of the stored valuation (proportional to its amount within the entry), not the total valuation for the whole movement. A new `value_asset` column follows it. Exports without valuations are unaffected (both columns are empty).
+
 - **Breaking: the rounding account is `equity:rounding`.** `ROUNDING_ACCOUNT` was `Equity:Rounding`,
   which `kindFromPrefix()` did not recognise. Map `equity:rounding` in QuickBooks and Xero account
   maps. `--decimals` now gives each entry one rounded form in every export: the carry is kept per

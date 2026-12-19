@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
-import type { ExportBatch, JournalCsvOptions, Store } from '@nostro-labs/nostro'
+import type { ExportBatch, JournalCsvOptions, ManualPrice, Store } from '@nostro-labs/nostro'
 import {
   QUICKBOOKS_HEADER,
   QUICKBOOKS_ROW_LIMIT,
@@ -21,7 +21,7 @@ import {
   splitByEntry,
   walletStatement,
 } from '@nostro-labs/nostro'
-import { COMMON, CliError, UsageError, date, flag, integer, positionals, string, tenant } from '../args.js'
+import { COMMON, CliError, UsageError, date, flag, integer, positionals, string, strings, tenant } from '../args.js'
 import { remote, withBackend } from '../backend.js'
 import type { Command } from '../command.js'
 import { withStore } from '../command.js'
@@ -46,6 +46,8 @@ const JOURNAL_ONLY_OPTIONS = [
   'destination',
   'network',
   'batch',
+  'in-reporting-currency',
+  'price',
 ] as const
 
 const DESTINATION_FORMATS = ['csv', 'quickbooks', 'xero', 'beancount']
@@ -278,6 +280,14 @@ Options:
   --format <format>   journal only: csv (default), ofx, quickbooks, xero or beancount
   --decimals <n>      csv, quickbooks and xero: round amounts to n places (0–38), carrying
                       the remainder; quickbooks and xero default to 2. See docs/journal.md.
+  --in-reporting-currency  Convert every entry to the reporting asset using stored valuations.
+                      Adds reporting_asset, reporting_debit, reporting_credit, price and
+                      price_source columns to CSV; replaces amounts in QuickBooks and Xero
+                      and lifts the single-asset restriction. Requires --asset for the
+                      reporting currency. A movement without a valuation stops the export.
+  --price <ASSET>=<decimal>  Manual price for entries with no stored valuation (manual entries,
+                      openings). E.g. --price native=0.10. Repeatable. The price is in the
+                      reporting asset per 1 unit of ASSET. price_source will be "manual".
   --from <date>       On or after this (journal effective date; movements occurred_at;
                       expectations/allocations created_at; exceptions opened_at)
   --to <date>         Strictly before this, using the same field as --from
@@ -285,7 +295,9 @@ Options:
   --account <G...>    ofx: the wallet's Stellar address (or a full ledger account code)
   --network <name>    ofx: the network, when the address has records on more than one
   --asset <id>        Full asset id (CODE:ISSUER, or native). ofx: required.
-                      quickbooks, xero: export only this asset's lines
+                      quickbooks, xero: export only this asset's lines (omit with
+                      --in-reporting-currency to export all assets in one file)
+                      csv --in-reporting-currency: the reporting currency asset id.
   --currency <code>   ofx: ISO 4217 code for CURDEF; required unless the asset code is one
   --entity <id>       Only lines belonging to this entity
   --output <file>     Write to this file; it must not exist, unless --force. A long
@@ -306,6 +318,7 @@ Options:
 
 Examples:
   nostro export --format quickbooks --asset USDC:GA5Z... --account-map qb.json --output qb.csv
+  nostro export --format csv --in-reporting-currency --asset USD:GA5Z... --price native=0.10
   nostro export --format ofx --account G... --asset USDC:GA5Z... --currency USD \\
     --from 2026-10-01 --to 2026-11-01 --output wallet.ofx
   nostro export --destination books --format beancount --commodity-map assets.json --output b2.beancount
@@ -332,6 +345,8 @@ Dates are 2026-10-31 (midnight UTC) or an instant with its offset, 2026-10-31T17
     destination: { type: 'string' },
     batch: { type: 'string' },
     batches: { type: 'boolean' },
+    'in-reporting-currency': { type: 'boolean' },
+    price: { type: 'string', multiple: true },
   },
   async run(args, io) {
     const kindArg = positionals(args, 1)[0]
@@ -379,8 +394,11 @@ Dates are 2026-10-31 (midnight UTC) or an instant with its offset, 2026-10-31T17
       if (ofxAccount !== undefined || ofxCurrency !== undefined || ofxNetwork !== undefined) {
         throw new UsageError('--account, --network and --currency only apply to OFX exports.')
       }
-      if (assetArg !== undefined && format !== 'quickbooks' && format !== 'xero') {
-        throw new UsageError('--asset only applies to ofx, quickbooks and xero exports.')
+      if (assetArg !== undefined && format !== 'quickbooks' && format !== 'xero' && format !== 'csv') {
+        throw new UsageError('--asset only applies to ofx, csv, quickbooks and xero exports.')
+      }
+      if (assetArg !== undefined && format === 'csv' && !flag(args, 'in-reporting-currency')) {
+        throw new UsageError('--asset with csv only applies when --in-reporting-currency is set (to specify the reporting currency).')
       }
     }
     const assetId = assetArg === undefined ? undefined : parseAsset(assetArg)
@@ -402,6 +420,33 @@ Dates are 2026-10-31 (midnight UTC) or an instant with its offset, 2026-10-31T17
     if (format !== 'xero' && taxRate !== undefined) {
       throw new UsageError('--tax-rate only applies to xero exports.')
     }
+
+    const inReportingCurrency = flag(args, 'in-reporting-currency')
+    if (inReportingCurrency && !['csv', 'quickbooks', 'xero'].includes(format)) {
+      throw new UsageError('--in-reporting-currency only applies to csv, quickbooks and xero exports.')
+    }
+    if (inReportingCurrency && format === 'csv' && assetArg === undefined) {
+      throw new UsageError('--in-reporting-currency with csv requires --asset <reporting-currency-id>.')
+    }
+    if (inReportingCurrency && (format === 'quickbooks' || format === 'xero') && assetArg === undefined) {
+      throw new UsageError(`--in-reporting-currency with ${format} requires --asset <reporting-currency-id>.`)
+    }
+
+    // Parse --price ASSET=decimal entries.
+    const manualPrices: ManualPrice[] = []
+    for (const raw of strings(args, 'price')) {
+      const eq = raw.indexOf('=')
+      if (eq === -1) throw new UsageError(`--price must be ASSET=decimal, e.g. --price native=0.10; got ${JSON.stringify(raw)}.`)
+      const priceAsset = raw.slice(0, eq).trim()
+      const priceVal = raw.slice(eq + 1).trim()
+      if (priceAsset === '' || priceVal === '') throw new UsageError(`--price must be ASSET=decimal, got ${JSON.stringify(raw)}.`)
+      if (!/^\d+(\.\d+)?$/.test(priceVal)) throw new UsageError(`--price value must be a non-negative decimal, got ${JSON.stringify(priceVal)}.`)
+      manualPrices.push({ asset: parseAsset(priceAsset), price: priceVal })
+    }
+    if (manualPrices.length > 0 && !inReportingCurrency) {
+      throw new UsageError('--price only applies with --in-reporting-currency.')
+    }
+
     const output = string(args, 'output')
     const force = flag(args, 'force')
     if (output === undefined && force) throw new UsageError('--force only applies with --output.')
@@ -468,15 +513,24 @@ Dates are 2026-10-31 (midnight UTC) or an instant with its offset, 2026-10-31T17
 
       const journalParts = (range: { afterSeq?: number; throughSeq?: number }): { parts: AsyncIterable<Part>; noun: string } => {
         const decimals = decimalsArg ?? (format === 'quickbooks' || format === 'xero' ? 2 : undefined)
+        const reportingOpts = inReportingCurrency ? {
+          inReportingCurrency: true as const,
+          reportingAsset: assetId!,
+          ...(manualPrices.length > 0 ? { manualPrices } : {}),
+        } : {}
         const base: JournalCsvOptions = {
           store, tenantId,
           ...range,
           ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }),
           ...(entityId === undefined ? {} : { entityId }),
           ...(decimals === undefined ? {} : { decimals }),
+          ...reportingOpts,
         }
         if (format === 'quickbooks' || format === 'xero') {
-          const options = { ...base, accountMap: accountMap!, ...(assetId === undefined ? {} : { asset: assetId }) }
+          // In reporting-currency mode, --asset is the reporting asset (not an asset filter).
+          // Without reporting mode, --asset filters to one asset's lines.
+          const assetFilter = !inReportingCurrency && assetId !== undefined ? { asset: assetId } : {}
+          const options = { ...base, accountMap: accountMap!, ...assetFilter }
           return format === 'quickbooks'
             ? { parts: split(QUICKBOOKS_HEADER, journalQuickBooksEntries(options), QUICKBOOKS_ROW_LIMIT), noun: 'journal line(s)' }
             : { parts: split(XERO_HEADER, journalXeroEntries({ ...options, ...(taxRate === undefined ? {} : { taxRate }) }), XERO_LINE_LIMIT), noun: 'journal line(s)' }

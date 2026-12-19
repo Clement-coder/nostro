@@ -104,7 +104,7 @@ export const query = {
   journalCsv: {
     type: 'object',
     additionalProperties: false,
-    properties: { ...range, entityId: { type: 'string', minLength: 1, maxLength: 100 } },
+    properties: { ...range, entityId: { type: 'string', minLength: 1, maxLength: 100 }, inReportingCurrency: { type: 'boolean' } },
   },
   decisionReplay: {
     type: 'object',
