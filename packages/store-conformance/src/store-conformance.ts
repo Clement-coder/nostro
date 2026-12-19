@@ -672,7 +672,8 @@ export function describeStoreConformance(
         const e1 = await expect10()
         const e2 = await expect10()
         const e3 = await expect10()
-        const m1 = await record({ amount: usdc('3') })
+        // m1 pays 3 to e1 and 2 to e2, so it is a 5 movement; m2 pays 4 more to e1.
+        const m1 = await record({ amount: usdc('5') })
         const m2 = await record({ amount: usdc('4') })
         await alloc(m1.id, e1.id, usdc('3'))
         await alloc(m2.id, e1.id, usdc('4'))
