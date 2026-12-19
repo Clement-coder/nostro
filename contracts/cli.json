@@ -247,6 +247,40 @@
       "usage": "[--attest --account <G...>] [options]"
     },
     {
+      "name": "dump",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "output": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Dump a tenant's books to streaming NDJSON",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "--tenant <id> [--output <file>] [options]"
+    },
+    {
       "name": "entity",
       "options": {
         "account": {
@@ -527,6 +561,12 @@
         "asset": {
           "type": "string"
         },
+        "batch": {
+          "type": "string"
+        },
+        "batches": {
+          "type": "boolean"
+        },
         "commodity-map": {
           "type": "string"
         },
@@ -564,6 +604,12 @@
         "include-memo": {
           "type": "boolean"
         },
+        "json": {
+          "type": "boolean"
+        },
+        "network": {
+          "type": "string"
+        },
         "output": {
           "type": "string"
         },
@@ -581,7 +627,7 @@
         }
       },
       "summary": "Export the journal, movements, expectations, exceptions or allocations",
-      "supportsJson": false,
+      "supportsJson": true,
       "supportsJsonl": false,
       "usage": "[movements|expectations|exceptions|allocations] [--from <date>] [--to <date>] [--output <file>] [options]"
     },
@@ -716,10 +762,44 @@
       "usage": "<create|list|revoke> [options]"
     },
     {
+      "name": "load",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Load a tenant's NDJSON dump into an empty tenant on a target store",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<file> [options]"
+    },
+    {
       "name": "migrate",
       "options": {
         "api": {
           "type": "string"
+        },
+        "check": {
+          "type": "boolean"
         },
         "config": {
           "type": "string"
@@ -1390,6 +1470,49 @@
       "supportsJson": true,
       "supportsJsonl": false,
       "usage": "--account <G...> [options]"
+    },
+    {
+      "name": "tenants",
+      "options": {
+        "actor": {
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "dry-run": {
+          "type": "boolean"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "yes": {
+          "type": "boolean"
+        }
+      },
+      "summary": "List tenants in this database or remove one that has left",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "[remove <id>] [options]"
     }
   ],
   "format": "nostro-cli-v1",

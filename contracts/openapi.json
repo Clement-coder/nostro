@@ -2329,10 +2329,6 @@
               "minItems": 2,
               "type": "array"
             },
-            "movementId": {
-              "minLength": 1,
-              "type": "string"
-            },
             "note": {
               "type": "string"
             },
@@ -2359,6 +2355,8 @@
                 "unauthorized",
                 "forbidden",
                 "invalid_request",
+                "body_too_large",
+                "unsupported_media_type",
                 "invalid_expectation",
                 "invalid_resolution",
                 "resolution_refused",
@@ -3674,6 +3672,17 @@
                 "minimum": 1,
                 "type": "integer"
               }
+            },
+            {
+              "in": "query",
+              "name": "type",
+              "required": false,
+              "schema": {
+                "description": "Only these event types, comma separated, for example `expectation.settled,expectation.cancelled`.",
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              }
             }
           ],
           "responses": {
@@ -4742,7 +4751,133 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {},
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "account": {
+                        "pattern": "^G[A-Z2-7]{55}$",
+                        "type": "string"
+                      },
+                      "amount": {
+                        "description": "A decimal string, never a JSON number; never rounded.",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?$",
+                        "type": "string"
+                      },
+                      "asset": {
+                        "description": "`native` (the default) or `CODE:ISSUER`.",
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "direction": {
+                        "enum": [
+                          "credit",
+                          "debit"
+                        ]
+                      },
+                      "dueAt": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "expiresAt": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "memo": {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "type": {
+                                "const": "text"
+                              },
+                              "value": {
+                                "minLength": 1,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "value"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "type": {
+                                "const": "id"
+                              },
+                              "value": {
+                                "minLength": 1,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "value"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "type": {
+                                "const": "hash"
+                              },
+                              "value": {
+                                "pattern": "^[0-9a-f]{64}$",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "value"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "metadata": {
+                        "additionalProperties": {
+                          "maxLength": 1024,
+                          "type": "string"
+                        },
+                        "maxProperties": 50,
+                        "type": "object"
+                      },
+                      "muxedId": {
+                        "anyOf": [
+                          {
+                            "pattern": "^[0-9]{1,20}$",
+                            "type": "string"
+                          },
+                          {
+                            "const": "issue"
+                          }
+                        ]
+                      },
+                      "payers": {
+                        "items": {
+                          "pattern": "^G[A-Z2-7]{55}$",
+                          "type": "string"
+                        },
+                        "maxItems": 100,
+                        "type": "array"
+                      },
+                      "reference": {
+                        "description": "Yours, unique within the tenant.",
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "reference",
+                      "account",
+                      "amount"
+                    ],
+                    "type": "object"
+                  },
                   "maxItems": 1000,
                   "minItems": 1,
                   "type": "array"
@@ -4759,6 +4894,66 @@
                     "properties": {
                       "data": {
                         "items": {
+                          "properties": {
+                            "expectation": {
+                              "type": "object"
+                            },
+                            "expected": {
+                              "type": "object"
+                            },
+                            "index": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "problem": {
+                              "properties": {
+                                "code": {
+                                  "type": "string"
+                                },
+                                "detail": {
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "integer"
+                                },
+                                "title": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "title",
+                                "status",
+                                "code",
+                                "detail"
+                              ],
+                              "type": "object"
+                            },
+                            "received": {},
+                            "reference": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "status": {
+                              "enum": [
+                                "created",
+                                "unchanged",
+                                "conflict",
+                                "invalid",
+                                "error",
+                                "not_attempted"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "index",
+                            "status"
+                          ],
                           "type": "object"
                         },
                         "type": "array"
@@ -4774,7 +4969,85 @@
               "description": "Every item was created or already matched."
             },
             "207": {
-              "description": "At least one existing expectation conflicts with the submitted fields."
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "properties": {
+                      "data": {
+                        "items": {
+                          "properties": {
+                            "expectation": {
+                              "type": "object"
+                            },
+                            "expected": {
+                              "type": "object"
+                            },
+                            "index": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "problem": {
+                              "properties": {
+                                "code": {
+                                  "type": "string"
+                                },
+                                "detail": {
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "integer"
+                                },
+                                "title": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "title",
+                                "status",
+                                "code",
+                                "detail"
+                              ],
+                              "type": "object"
+                            },
+                            "received": {},
+                            "reference": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "status": {
+                              "enum": [
+                                "created",
+                                "unchanged",
+                                "conflict",
+                                "invalid",
+                                "error",
+                                "not_attempted"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "index",
+                            "status"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "data"
+                    ],
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "At least one item is `invalid`, `conflict`, `error` or `not_attempted`. Every item still has a result."
             },
             "400": {
               "content": {
@@ -4844,7 +5117,7 @@
             {
               "in": "query",
               "name": "reference",
-              "required": false,
+              "required": true,
               "schema": {
                 "description": "The expectation reference.",
                 "maxLength": 256,
@@ -5462,10 +5735,6 @@
                       },
                       "minItems": 2,
                       "type": "array"
-                    },
-                    "movementId": {
-                      "minLength": 1,
-                      "type": "string"
                     },
                     "note": {
                       "type": "string"
