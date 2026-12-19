@@ -651,9 +651,11 @@ export const MIGRATIONS: readonly ((s: string) => readonly string[])[] = [
     `INSERT IGNORE INTO ${s}.export_batches (tenant_id, destination, number, format, first_seq, last_seq, entity_id, line_count, totals, checksum, created_at)
        SELECT tenant_id, destination, 0, '', 1, last_seq, NULL, 0, '{}', '', last_exported_at FROM ${s}.exports`,
   ],
-  // Store SHA-256 checksums on applied migrations.
+  // Store SHA-256 checksums on applied migrations. migrate() adds the column before it runs any
+  // migration (it needs it to verify them), so this only settles its type: MySQL 8.0 has no
+  // ADD COLUMN IF NOT EXISTS, and a plain ADD COLUMN would fail on every database.
   (s) => [
-    `ALTER TABLE ${s}.migrations ADD COLUMN checksum VARCHAR(64)`,
+    `ALTER TABLE ${s}.migrations MODIFY COLUMN checksum VARCHAR(64)`,
   ],
   // Tenant removal audit log and tenant-scoped delete guards on append-only tables.
   (s) => [
