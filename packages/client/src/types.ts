@@ -204,6 +204,7 @@ export interface JournalCsvParams {
 
 export interface TrialBalanceParams {
   readonly asOf?: string
+  readonly knownAt?: string
   readonly entityId?: string
 }
 
@@ -212,18 +213,48 @@ export interface AccountLedgerParams {
   readonly asset: string
   readonly from?: string
   readonly to?: string
+  readonly knownAt?: string
   readonly entityId?: string
 }
 
 export interface BalanceSheetParams {
   readonly asOf?: string
+  readonly knownAt?: string
   readonly entityId?: string
 }
 
 export interface IncomeStatementParams {
   readonly from?: string
   readonly to?: string
+  readonly knownAt?: string
   readonly entityId?: string
+}
+
+export interface AgingReportParams {
+  readonly asOf?: string
+  readonly buckets?: string
+  readonly entityId?: string
+}
+
+export interface ReportChangesParams {
+  readonly asOf?: string
+  readonly knownAt: string
+  readonly knownAtBefore?: string
+  readonly entityId?: string
+}
+
+export interface CheckPeriodParams {
+  readonly through: string
+}
+
+export interface ClosePeriodBody {
+  readonly through: string
+  readonly note?: string
+  readonly acceptOpen?: string
+}
+
+export interface ReopenPeriodBody {
+  readonly reason: string
 }
 
 // ---- Compound responses ---------------------------------------------------
@@ -312,4 +343,53 @@ export interface IncomeStatementReport {
 }
 export interface MoveAccountResult {
   readonly moved: number
+}
+export interface JournalPeriodAction {
+  readonly action: 'close' | 'reopen'
+  readonly through: string | null
+  readonly note: string | null
+  readonly reason: string | null
+  readonly acceptedOpen: string | null
+  readonly blockerCounts: Readonly<Record<string, number>>
+  readonly at: string
+}
+export interface PeriodCheckReport {
+  readonly ok: boolean
+  readonly through: string
+  readonly pendingMovements: { readonly count: number; readonly ids: readonly string[] }
+  readonly openExceptions: { readonly count: number; readonly ids: readonly string[] }
+  readonly syncBehind: {
+    readonly count: number
+    readonly accounts: readonly { readonly account: string; readonly reason: 'never_synced' | 'last_success_before' | 'not_caught_up' }[]
+  }
+  readonly unpostedMovements: { readonly count: number; readonly ids: readonly string[] }
+  readonly openMoney: readonly { readonly role: 'unapplied' | 'unexplained'; readonly asset: string; readonly amount: string }[]
+}
+export interface ClosePeriodResult {
+  readonly closed: boolean
+  readonly through: string
+}
+export interface ReopenPeriodResult {
+  readonly reopened: boolean
+  readonly reason: string
+}
+export interface AgingReportResult {
+  readonly asOf: string
+  readonly receivables: JsonObject
+  readonly payables: JsonObject
+  readonly unexplainedMoney: JsonObject
+}
+export interface ReportChangesResult {
+  readonly knownAtBefore: string | null
+  readonly knownAt: string
+  readonly entries: readonly {
+    readonly id: string
+    readonly seq: number
+    readonly kind: string
+    readonly postedAt: string
+    readonly effectiveAt: string
+    readonly description: string
+    readonly movementId: string | null
+    readonly accountEffects: Readonly<Record<string, string>>
+  }[]
 }

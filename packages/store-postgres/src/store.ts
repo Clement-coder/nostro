@@ -53,6 +53,7 @@ import type {
   InternalTransferQuery,
   JournalEntry,
   JournalPeriod,
+  JournalPeriodAction,
   JournalQuery,
   Memo,
   MigratableStore,
@@ -525,6 +526,7 @@ class PgReader implements StoreReader {
       .add((p) => `seq > ${p}`, q.afterSeq)
       .add((p) => `effective_at >= ${p}`, q.effectiveFrom)
       .add((p) => `effective_at < ${p}`, q.effectiveBefore)
+      .add((p) => `posted_at < ${p}`, q.postedBefore)
       .add(
         (p) => `EXISTS (SELECT 1 FROM ${this.s}.journal_lines l WHERE l.entry_id = ${this.s}.journal_entries.id AND l.account = ${p})`,
         q.account,
@@ -659,6 +661,32 @@ class PgReader implements StoreReader {
     })
   }
 
+  async listJournalPeriodHistory(tenantId: string): Promise<JournalPeriodAction[]> {
+    const rows = await this.run<{
+      action: 'close' | 'reopen'
+      closed_through: Date | null
+      note: string | null
+      reason: string | null
+      accepted_open: string | null
+      blocker_counts: unknown
+      created_at: Date
+    }>(
+      `SELECT action, closed_through, note, reason, accepted_open, blocker_counts, created_at
+       FROM ${this.s}.journal_period_actions WHERE tenant_id = $1 ORDER BY seq`,
+      [tenantId],
+    )
+    return rows.map((row) => ({
+      tenantId,
+      action: row.action,
+      through: row.closed_through,
+      note: row.note,
+      reason: row.reason,
+      acceptedOpen: row.accepted_open,
+      blockerCounts: periodBlockerCounts(row.blocker_counts),
+      at: row.created_at,
+    }))
+  }
+
   async listRefundLinks(q: RefundQuery): Promise<RefundLink[]> {
     if (q.movementIds?.length === 0) return []
     const w=new Where().add(p=>`tenant_id = ${p}`,q.tenantId)
@@ -731,6 +759,16 @@ interface SyncDbRow {
   last_error_at: Date | null
 }
 
+/** Blocker counts arrive as parsed JSON (jsonb): keep non-negative integers only. */
+function periodBlockerCounts(raw: unknown): Readonly<Record<string, number>> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
+  const out: Record<string, number> = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 0) out[key] = value
+  }
+  return out
+}
+
 const toApiKey = (r: ApiKeyDbRow): ApiKeyRow => ({
   id: r.id,
   tenantId: r.tenant_id,
@@ -798,13 +836,19 @@ class PgTx extends PgReader implements StoreTx {
     return this.getJournalPeriod(tenantId)
   }
 
-  async closeJournalPeriod(tenantId: string, through: Date, note: string | null): Promise<void> {
-    checkJournalPeriodClose(tenantId, through, note)
-    await this.lockJournalPeriod(tenantId)
+  async closeJournalPeriod(
+    tenantId: string,
+    through: Date,
+    note: string | null,
+    acceptedOpen?: string | null,
+    blockerCounts?: Readonly<Record<string, number>>,
+  ): Promise<void> {
+    const current = await this.lockJournalPeriod(tenantId)
+    checkJournalPeriodClose(tenantId, through, note, current?.through ?? null, acceptedOpen ?? null)
     await this.run(
-      `INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, created_at)
-       VALUES ($1, 'close', $2, $3, NULL, $4)`,
-      [tenantId, through, note, this.now()],
+      `INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, accepted_open, blocker_counts, created_at)
+       VALUES ($1, 'close', $2, $3, NULL, $4, $5::jsonb, $6)`,
+      [tenantId, through, note, acceptedOpen ?? null, JSON.stringify(blockerCounts ?? {}), this.now()],
     )
   }
 
@@ -812,8 +856,8 @@ class PgTx extends PgReader implements StoreTx {
     const period = await this.lockJournalPeriod(tenantId)
     checkJournalPeriodReopen(tenantId, reason, period !== null)
     await this.run(
-      `INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, created_at)
-       VALUES ($1, 'reopen', NULL, NULL, $2, $3)`,
+      `INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, accepted_open, blocker_counts, created_at)
+       VALUES ($1, 'reopen', NULL, NULL, $2, NULL, '{}'::jsonb, $3)`,
       [tenantId, reason, this.now()],
     )
   }

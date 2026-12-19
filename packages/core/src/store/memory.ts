@@ -74,6 +74,7 @@ import type {
   InsertMovementsResult,
   JournalQuery,
   JournalPeriod,
+  JournalPeriodAction,
   MovementConflict,
   MovementQuery,
   Resolution,
@@ -167,6 +168,8 @@ interface State {
     readonly through: Date | null
     readonly note: string | null
     readonly reason: string | null
+    readonly acceptedOpen: string | null
+    readonly blockerCounts: Readonly<Record<string, number>>
     readonly at: Date
   }[]
 }
@@ -595,6 +598,7 @@ abstract class MemoryReader implements StoreReader {
       if (q.afterSeq !== undefined && e.seq <= q.afterSeq) continue
       if (q.effectiveFrom !== undefined && e.effectiveAt.getTime() < q.effectiveFrom.getTime()) continue
       if (q.effectiveBefore !== undefined && e.effectiveAt.getTime() >= q.effectiveBefore.getTime()) continue
+      if (q.postedBefore !== undefined && e.postedAt.getTime() >= q.postedBefore.getTime()) continue
       if (q.account !== undefined && !e.lines.some((l) => l.account === q.account)) continue
       if (q.entityId !== undefined && !e.lines.some((l) => l.entityId === q.entityId)) continue
       out.push(e)
@@ -653,6 +657,24 @@ abstract class MemoryReader implements StoreReader {
     return null
   }
 
+  async listJournalPeriodHistory(tenantId: string): Promise<JournalPeriodAction[]> {
+    this.check()
+    return this.snapshot().periodActions
+      .filter((action) => action.tenantId === tenantId)
+      .map((action) =>
+        Object.freeze({
+          tenantId: action.tenantId,
+          action: action.action,
+          through: action.through === null ? null : copyDate(action.through),
+          note: action.note,
+          reason: action.reason,
+          acceptedOpen: action.acceptedOpen,
+          blockerCounts: { ...action.blockerCounts },
+          at: copyDate(action.at),
+        }),
+      )
+  }
+
   async getValuation(tenantId: string, movementId: string): Promise<MovementValuation | null> {
     this.check()
     return this.snapshot().valuations.get(`${tenantId}:${movementId}`) ?? null
@@ -699,13 +721,28 @@ class MemoryTx extends MemoryReader implements StoreTx {
     return this.getJournalPeriod(tenantId)
   }
 
-  async closeJournalPeriod(tenantId: string, through: Date, note: string | null): Promise<void> {
+  async closeJournalPeriod(
+    tenantId: string,
+    through: Date,
+    note: string | null,
+    acceptedOpen?: string | null,
+    blockerCounts?: Readonly<Record<string, number>>,
+  ): Promise<void> {
     this.check()
-    checkJournalPeriodClose(tenantId, through, note)
-    await this.lockJournalPeriod(tenantId)
+    const current = await this.lockJournalPeriod(tenantId)
+    checkJournalPeriodClose(tenantId, through, note, current?.through ?? null, acceptedOpen ?? null)
     this.draft.periodActions = [
       ...this.draft.periodActions,
-      Object.freeze({ tenantId, action: 'close', through: copyDate(through), note, reason: null, at: this.now() }),
+      Object.freeze({
+        tenantId,
+        action: 'close' as const,
+        through: copyDate(through),
+        note,
+        reason: null,
+        acceptedOpen: acceptedOpen ?? null,
+        blockerCounts: { ...(blockerCounts ?? {}) },
+        at: this.now(),
+      }),
     ]
   }
 
@@ -715,7 +752,16 @@ class MemoryTx extends MemoryReader implements StoreTx {
     checkJournalPeriodReopen(tenantId, reason, period !== null)
     this.draft.periodActions = [
       ...this.draft.periodActions,
-      Object.freeze({ tenantId, action: 'reopen', through: null, note: null, reason, at: this.now() }),
+      Object.freeze({
+        tenantId,
+        action: 'reopen' as const,
+        through: null,
+        note: null,
+        reason,
+        acceptedOpen: null,
+        blockerCounts: {},
+        at: this.now(),
+      }),
     ]
   }
 

@@ -36,6 +36,7 @@ import type {
   InternalTransferQuery,
   JournalEntry,
   JournalPeriod,
+  JournalPeriodAction,
   JournalQuery,
   Memo,
   MigratableStore,
@@ -484,6 +485,7 @@ class MysqlReader implements StoreReader {
       .add((p) => `seq > ${p}`, q.afterSeq)
       .add((p) => `effective_at >= ${p}`, q.effectiveFrom)
       .add((p) => `effective_at < ${p}`, q.effectiveBefore)
+      .add((p) => `posted_at < ${p}`, q.postedBefore)
       .add(
         (p) => `EXISTS (SELECT 1 FROM ${this.s}.journal_lines l WHERE l.entry_id = ${this.s}.journal_entries.id AND l.account = ${p})`,
         q.account,
@@ -618,6 +620,32 @@ class MysqlReader implements StoreReader {
     })
   }
 
+  async listJournalPeriodHistory(tenantId: string): Promise<JournalPeriodAction[]> {
+    const rows = await this.run<{
+      action: 'close' | 'reopen'
+      closed_through: Date | null
+      note: string | null
+      reason: string | null
+      accepted_open: string | null
+      blocker_counts: string | null
+      created_at: Date
+    }>(
+      `SELECT action, closed_through, note, reason, accepted_open, blocker_counts, created_at
+         FROM ${this.s}.journal_period_actions WHERE tenant_id = ? ORDER BY seq`,
+      [tenantId],
+    )
+    return rows.map((row) => ({
+      tenantId,
+      action: row.action,
+      through: row.closed_through,
+      note: row.note,
+      reason: row.reason,
+      acceptedOpen: row.accepted_open,
+      blockerCounts: periodBlockerCounts(row.blocker_counts),
+      at: row.created_at,
+    }))
+  }
+
   async listRefundLinks(q: RefundQuery): Promise<RefundLink[]> {
     if (q.movementIds?.length === 0) return []
     const w = new Where()
@@ -701,6 +729,21 @@ const toApiKey = (r: ApiKeyDbRow): ApiKeyRow => ({
   lastUsedAt: r.last_used_at,
 })
 const toWatched = (r: WatchedDbRow): WatchedAccountRow => ({ tenantId: r.tenant_id, account: r.account, source: r.source, addedAt: r.added_at })
+
+/** Blocker counts are stored as JSON text: keep non-negative integers only. */
+function periodBlockerCounts(raw: unknown): Readonly<Record<string, number>> {
+  if (typeof raw !== 'string' || raw.trim() === '') return {}
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+    const out: Record<string, number> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'number' && Number.isInteger(value) && value >= 0) out[key] = value
+    }
+    return out
+  } catch { return {} }
+}
+
 const toSyncState = (r: SyncDbRow): SyncStateRow => ({
   tenantId: r.tenant_id,
   network: r.network,
@@ -775,13 +818,19 @@ class MysqlTx extends MysqlReader implements StoreTx {
     return this.getJournalPeriod(tenantId)
   }
 
-  async closeJournalPeriod(tenantId: string, through: Date, note: string | null): Promise<void> {
-    checkJournalPeriodClose(tenantId, through, note)
-    await this.lockJournalPeriod(tenantId)
+  async closeJournalPeriod(
+    tenantId: string,
+    through: Date,
+    note: string | null,
+    acceptedOpen?: string | null,
+    blockerCounts?: Readonly<Record<string, number>>,
+  ): Promise<void> {
+    const current = await this.lockJournalPeriod(tenantId)
+    checkJournalPeriodClose(tenantId, through, note, current?.through ?? null, acceptedOpen ?? null)
     await this.run(
-      `INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, created_at)
-       VALUES (?, 'close', ?, ?, NULL, ?)`,
-      [tenantId, through, note, this.now()],
+      `INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, accepted_open, blocker_counts, created_at)
+       VALUES (?, 'close', ?, ?, NULL, ?, ?, ?)`,
+      [tenantId, through, note, acceptedOpen ?? null, JSON.stringify(blockerCounts ?? {}), this.now()],
     )
   }
 
@@ -789,8 +838,8 @@ class MysqlTx extends MysqlReader implements StoreTx {
     const period = await this.lockJournalPeriod(tenantId)
     checkJournalPeriodReopen(tenantId, reason, period !== null)
     await this.run(
-      `INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, created_at)
-       VALUES (?, 'reopen', NULL, NULL, ?, ?)`,
+      `INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, accepted_open, blocker_counts, created_at)
+       VALUES (?, 'reopen', NULL, NULL, ?, NULL, '{}', ?)`,
       [tenantId, reason, this.now()],
     )
   }

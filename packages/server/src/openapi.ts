@@ -468,15 +468,55 @@ export function buildOpenApi() {
           responses: { '200': { description: 'CSV', content: { 'text/csv': { schema: { type: 'string' } } } }, ...errors },
         },
       },
+      '/v1/periods': {
+        get: {
+          operationId: 'listPeriods',
+          summary: 'Every close and reopen recorded for this tenant, oldest first',
+          parameters: [],
+          responses: { '200': { description: 'OK', content: { 'application/json': { schema: { type: 'array', items: ref('JournalPeriodAction') } } } }, ...errors },
+        },
+      },
+      '/v1/periods/check': {
+        get: {
+          operationId: 'checkPeriod',
+          summary: 'Check whether the books are ready to close through a date',
+          description: 'Returns 200 when no blockers exist, 422 when there are. Blockers: pending movements, open exceptions, unsynced watched accounts, decided movements with no journal entry. Open unapplied/unexplained money is a warning only.',
+          parameters: [{ name: 'through', in: 'query', required: true, schema: { type: 'string', format: 'date-time' }, description: 'Inclusive upper bound to check.' }],
+          responses: {
+            '200': { description: 'OK — safe to close', content: { 'application/json': { schema: ref('PeriodCheckReport') } } },
+            '422': { description: 'Blocked — resolve issues before closing', content: { 'application/json': { schema: ref('PeriodCheckReport') } } },
+            ...errors,
+          },
+        },
+      },
+      '/v1/periods/close': {
+        post: {
+          operationId: 'closePeriod',
+          summary: 'Close the accounting period through an inclusive instant',
+          description: 'Runs the check first. Without blockers, closes immediately. With blockers, 422 unless `acceptOpen` is given (which records the reason in the audit log). Refused with 409 when the new cutoff is before the active one (use reopen first).',
+          requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['through'], properties: { through: { type: 'string', format: 'date-time' }, note: { type: 'string' }, acceptOpen: { type: 'string', description: 'Why blockers were accepted.' } } } } } },
+          responses: { '200': ok('ClosePeriodResponse'), '409': problem('Backwards close (journal_period_backwards).'), '422': problem('Blockers present (journal_period_has_blockers).'), ...errors },
+        },
+      },
+      '/v1/periods/reopen': {
+        post: {
+          operationId: 'reopenPeriod',
+          summary: 'Reopen the closed period, requiring a reason',
+          requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string' } } } } } },
+          responses: { '200': ok('ReopenPeriodResponse'), '409': problem('No active close (journal_period_not_closed).'), ...errors },
+        },
+      },
       '/v1/reports/trial-balance': {
         get: {
           operationId: 'trialBalance',
           summary: 'Trial balance: per-account, per-asset totals and net balances',
           description:
             'Totals debits, credits and the net balance per account and asset as of an instant. ' +
-            'The `balanced` flag is `true` when every asset balances across all accounts.',
+            'The `balanced` flag is `true` when every asset balances across all accounts. ' +
+            'Pass `knownAt` to reproduce the report as it was at that instant, regardless of later postings.',
           parameters: [
-            { name: 'asOf', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Balance as of this instant; omit for all-time.' },
+            { name: 'asOf', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Balance as of this instant (effective-date ceiling); omit for all-time.' },
+            { name: 'knownAt', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Only include entries posted at or before this instant. Reproduces the report exactly as it was first seen.' },
             { name: 'entityId', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 100 }, description: 'Only lines belonging to this entity.' },
           ],
           responses: { '200': ok('TrialBalanceReport'), ...errors },
@@ -492,6 +532,7 @@ export function buildOpenApi() {
             { name: 'asset', in: 'query', required: true, schema: { type: 'string' }, description: 'Asset id, e.g. "native" or "USDC:GA5Z...".' },
             { name: 'from', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Range start (inclusive).' },
             { name: 'to', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Range end (exclusive).' },
+            { name: 'knownAt', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Only include entries posted at or before this instant.' },
             { name: 'entityId', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 100 }, description: 'Only lines belonging to this entity.' },
           ],
           responses: { '200': ok('AccountLedgerReport'), ...errors },
@@ -507,6 +548,7 @@ export function buildOpenApi() {
             '`receivable` and `payable` normally run credit balances inside nostro; see docs/journal.md.',
           parameters: [
             { name: 'asOf', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Balance as of this instant; omit for all-time.' },
+            { name: 'knownAt', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Only include entries posted at or before this instant.' },
             { name: 'entityId', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 100 }, description: 'Only lines belonging to this entity.' },
           ],
           responses: { '200': ok('BalanceSheetReport'), ...errors },
@@ -520,9 +562,50 @@ export function buildOpenApi() {
           parameters: [
             { name: 'from', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Period start (inclusive).' },
             { name: 'to', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Period end (exclusive).' },
+            { name: 'knownAt', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Only include entries posted at or before this instant.' },
             { name: 'entityId', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 100 }, description: 'Only lines belonging to this entity.' },
           ],
           responses: { '200': ok('IncomeStatementReport'), ...errors },
+        },
+      },
+      '/v1/reports/aging': {
+        get: {
+          operationId: 'agingReport',
+          summary: 'Aging of open expectations and unexplained money',
+          description:
+            'Groups open receivables, payables and unexplained journal balances by days past due. ' +
+            'When `asOf` is set to a past date, expectation terms (amount, dueAt) are reconstructed ' +
+            'from the amendment event log at that date. ' +
+            'Returns 422 with `aging_history_pruned` if the event log was pruned past the point needed.',
+          parameters: [
+            { name: 'asOf', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Report as of this instant; defaults to now.' },
+            { name: 'buckets', in: 'query', required: false, schema: { type: 'string' }, description: 'Comma-separated bucket boundaries in days, e.g. "30,60,90".' },
+            { name: 'entityId', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 100 }, description: 'Only lines belonging to this entity.' },
+          ],
+          responses: {
+            '200': ok('AgingReport'),
+            '422': problem('Event history was pruned past the point needed to reconstruct expectation state (`aging_history_pruned`).'),
+            ...errors,
+          },
+        },
+      },
+      '/v1/reports/changes': {
+        get: {
+          operationId: 'reportChanges',
+          summary: 'Journal entries that changed a report between two knownAt snapshots',
+          description:
+            'Returns the entries posted after `knownAtBefore` and at or before `knownAt`, ' +
+            'filtered to `asOf` as the effective-date ceiling. ' +
+            'The sum of `accountEffects` across all returned entries equals the difference between ' +
+            'the two trial balances at those snapshots. ' +
+            '`knownAt` is required; `knownAtBefore` defaults to the beginning of time.',
+          parameters: [
+            { name: 'asOf', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Effective-date ceiling; use the same value as the report you are explaining.' },
+            { name: 'knownAt', in: 'query', required: true, schema: { type: 'string', format: 'date-time' }, description: 'Later snapshot boundary (inclusive).' },
+            { name: 'knownAtBefore', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Earlier snapshot boundary (exclusive); omit to include all history up to knownAt.' },
+            { name: 'entityId', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 100 }, description: 'Only lines belonging to this entity.' },
+          ],
+          responses: { '200': ok('ReportChangesResult'), ...errors },
         },
       },
       '/v1/chart/move': {
@@ -691,6 +774,164 @@ export function buildOpenApi() {
                 type: 'object',
                 required: ['asset', 'amount'],
                 properties: { asset: { type: 'string' }, amount: { type: 'string', description: 'Positive = profit.' } },
+              },
+            },
+          },
+        },
+        JournalPeriodAction: {
+          type: 'object',
+          required: ['action', 'through', 'note', 'reason', 'acceptedOpen', 'blockerCounts', 'at'],
+          properties: {
+            action: { enum: ['close', 'reopen'] },
+            through: { anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }], description: 'The close’s inclusive upper bound; null for a reopen.' },
+            note: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+            reason: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+            acceptedOpen: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Why blockers were accepted at close time.' },
+            blockerCounts: { type: 'object', additionalProperties: { type: 'integer', minimum: 0 }, description: 'Blocker counts recorded with an accepted close.' },
+            at: { type: 'string', format: 'date-time' },
+          },
+        },
+        PeriodCheckPending: {
+          type: 'object',
+          required: ['count', 'ids'],
+          properties: { count: { type: 'integer' }, ids: { type: 'array', items: { type: 'string' }, description: 'At most 20 ids; the count is always exact.' } },
+        },
+        PeriodCheckSyncLag: {
+          type: 'object',
+          required: ['account', 'reason'],
+          properties: { account: { type: 'string' }, reason: { enum: ['never_synced', 'last_success_before', 'not_caught_up'] } },
+        },
+        PeriodCheckSync: {
+          type: 'object',
+          required: ['count', 'accounts'],
+          properties: { count: { type: 'integer' }, accounts: { type: 'array', items: ref('PeriodCheckSyncLag') } },
+        },
+        PeriodCheckOpenMoney: {
+          type: 'object',
+          required: ['role', 'asset', 'amount'],
+          properties: { role: { enum: ['unapplied', 'unexplained'] }, asset: { type: 'string' }, amount: { type: 'string', description: 'Decimal string.' } },
+        },
+        PeriodCheckReport: {
+          type: 'object',
+          required: ['ok', 'through', 'pendingMovements', 'openExceptions', 'syncBehind', 'unpostedMovements', 'openMoney'],
+          properties: {
+            ok: { type: 'boolean', description: 'True when nothing blocks the close.' },
+            through: { type: 'string', format: 'date-time' },
+            pendingMovements: ref('PeriodCheckPending'),
+            openExceptions: ref('PeriodCheckPending'),
+            syncBehind: ref('PeriodCheckSync'),
+            unpostedMovements: ref('PeriodCheckPending'),
+            openMoney: { type: 'array', items: ref('PeriodCheckOpenMoney'), description: 'Warning only: money in unapplied/unexplained accounts.' },
+          },
+        },
+        ClosePeriodResponse: {
+          type: 'object',
+          required: ['closed', 'through'],
+          properties: { closed: { type: 'boolean' }, through: { type: 'string', format: 'date-time' } },
+        },
+        ReopenPeriodResponse: {
+          type: 'object',
+          required: ['reopened', 'reason'],
+          properties: { reopened: { type: 'boolean' }, reason: { type: 'string' } },
+        },
+        AgingItem: {
+          type: 'object',
+          required: ['expectationId', 'reference', 'account', 'direction', 'asset', 'originalAmount', 'remainingAmount', 'dueAt', 'daysPastDue', 'bucket'],
+          properties: {
+            expectationId: { type: 'string' },
+            reference: { type: 'string' },
+            account: { type: 'string' },
+            direction: { enum: ['credit', 'debit'] },
+            asset: { type: 'string' },
+            originalAmount: { type: 'string', description: 'Decimal string.' },
+            remainingAmount: { type: 'string', description: 'Decimal string.' },
+            dueAt: { anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }] },
+            daysPastDue: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+            bucket: { type: 'string' },
+          },
+        },
+        AgingBucketSummary: {
+          type: 'object',
+          required: ['bucket', 'count', 'total'],
+          properties: { bucket: { type: 'string' }, count: { type: 'integer' }, total: { type: 'string', description: 'Decimal string.' } },
+        },
+        AgingAssetSummary: {
+          type: 'object',
+          required: ['asset', 'totalRemaining', 'buckets'],
+          properties: { asset: { type: 'string' }, totalRemaining: { type: 'string', description: 'Decimal string.' }, buckets: { type: 'array', items: ref('AgingBucketSummary') } },
+        },
+        AgingExpectations: {
+          type: 'object',
+          required: ['items', 'byAsset'],
+          properties: { items: { type: 'array', items: ref('AgingItem') }, byAsset: { type: 'array', items: ref('AgingAssetSummary') } },
+        },
+        UnexplainedMoneyItem: {
+          type: 'object',
+          required: ['movementId', 'occurredAt', 'account', 'role', 'asset', 'amount', 'daysSinceMovement', 'bucket', 'exceptionCode'],
+          properties: {
+            movementId: { type: 'string' },
+            occurredAt: { type: 'string', format: 'date-time' },
+            account: { type: 'string' },
+            role: { type: 'string' },
+            asset: { type: 'string' },
+            amount: { type: 'string', description: 'Decimal string.' },
+            daysSinceMovement: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+            bucket: { type: 'string' },
+            exceptionCode: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+          },
+        },
+        AgingReport: {
+          type: 'object',
+          required: ['tenantId', 'asOf', 'buckets', 'receivables', 'payables', 'unexplainedMoney'],
+          properties: {
+            tenantId: { type: 'string' },
+            asOf: { type: 'string', format: 'date-time' },
+            buckets: { type: 'array', items: { type: 'integer' } },
+            receivables: ref('AgingExpectations'),
+            payables: ref('AgingExpectations'),
+            unexplainedMoney: {
+              type: 'object',
+              required: ['items', 'byRoleAndAsset'],
+              properties: {
+                items: { type: 'array', items: ref('UnexplainedMoneyItem') },
+                byRoleAndAsset: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    required: ['role', 'asset', 'total', 'buckets'],
+                    properties: {
+                      role: { type: 'string' },
+                      asset: { type: 'string' },
+                      total: { type: 'string', description: 'Decimal string.' },
+                      buckets: { type: 'array', items: ref('AgingBucketSummary') },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        ReportChangesResult: {
+          type: 'object',
+          required: ['knownAtBefore', 'knownAt', 'entries'],
+          properties: {
+            knownAtBefore: { anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }] },
+            knownAt: { type: 'string', format: 'date-time' },
+            entries: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['id', 'seq', 'kind', 'postedAt', 'effectiveAt', 'description', 'movementId', 'accountEffects'],
+                properties: {
+                  id: { type: 'string' },
+                  seq: { type: 'integer' },
+                  kind: { type: 'string' },
+                  postedAt: { type: 'string', format: 'date-time' },
+                  effectiveAt: { type: 'string', format: 'date-time' },
+                  description: { type: 'string' },
+                  movementId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+                  accountEffects: { type: 'object', additionalProperties: { type: 'string', description: 'Signed bigint as a decimal string; positive = net debit.' } },
+                },
               },
             },
           },

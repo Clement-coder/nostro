@@ -434,6 +434,63 @@ The move is dated at the current time (like a reclass), so it never back-dates i
 
 ## Reports
 
+### Reproducing a past report exactly (`knownAt`)
+
+Every report function accepts an optional `knownAt` date. When set, only journal entries whose
+`postedAt` is at or before that instant are included — regardless of their effective date. This
+lets you reproduce the exact figure an auditor saw, even if late-arriving payments were posted
+afterward.
+
+```ts
+// Reproduce the 1 November trial balance exactly as it was first seen
+const report = await trialBalance({
+  store,
+  tenantId: 'acme',
+  asOf: new Date('2026-11-01T00:00:00Z'),
+  knownAt: new Date('2026-11-01T09:00:00Z'), // the time you first ran the report
+})
+```
+
+`asOf` and `knownAt` are independent filters:
+
+| Filter | What it restricts |
+|---|---|
+| `asOf` | Effective date ceiling — the accounting date of the transaction |
+| `knownAt` | Posted-at ceiling — when the entry was written to the journal |
+
+Pass both to reproduce a report for a closed period as it was known at a given moment in time.
+
+**CLI:** `--known-at <ISO8601>` on all `nostro report` subcommands.
+**HTTP:** `?knownAt=<ISO8601>` on all `/v1/reports/*` routes.
+
+### What changed between two snapshots (`reportChanges`)
+
+```ts
+import { reportChanges } from '@nostro-labs/nostro'
+
+const diff = await reportChanges({
+  store,
+  tenantId: 'acme',
+  asOf: new Date('2026-11-01T00:00:00Z'),
+  knownAtBefore: new Date('2026-11-01T09:00:00Z'), // first snapshot
+  knownAt: new Date('2026-12-01T09:00:00Z'),       // second snapshot
+})
+for (const e of diff.entries) {
+  console.log(e.postedAt, e.kind, e.description)
+  for (const [key, effect] of Object.entries(e.accountEffects)) {
+    const [account, asset] = key.split('\0')
+    console.log('  ', account, asset, effect.toString()) // bigint, debit-positive
+  }
+}
+```
+
+Returns every journal entry effective within `asOf` that was posted between the two knownAt
+instants. The sum of all `accountEffects` across the returned entries equals the difference between
+the two trial balances.
+
+**CLI:** `nostro report changes --known-at <date> [--known-at-before <date>] [--as-of <date>]`
+**HTTP:** `GET /v1/reports/changes?knownAt=...&knownAtBefore=...&asOf=...`
+
 ### Trial balance
 
 ```ts
@@ -474,7 +531,7 @@ for (const line of ledger.lines) {
 Returns an opening balance before `from`, each line in the range with its entry and running balance,
 and a closing balance.
 
-**CLI:** `nostro report trial-balance`, `nostro report ledger --account assets:receivable --asset native`.
+**CLI:** `nostro report trial-balance [--known-at <date>]`, `nostro report ledger --account assets:receivable --asset native [--known-at <date>]`.
 **HTTP:** `GET /v1/reports/trial-balance`, `GET /v1/reports/ledger?account=...&asset=...`.
 
 ## Account kinds and financial statements
@@ -600,7 +657,65 @@ const report = await costBasis({ store, tenantId: 'acme', asset: NATIVE, method:
 - **Unexplained money:** Unapplied receipts, customer credit, and suspense (`unexplained`), grouped by days since the movement occurred, alongside the exception code.
 - **Journal reconciliation:** Unexplained money totals equal the matching ledger balances in the journal.
 
+### Historical terms at a past `asOf`
+
+When `asOf` is set to a past date, each expectation's terms at that date are reconstructed from the
+`expectation.amended` and `expectation.cancelled` events in the event log. An invoice for 10 USDC
+that was later amended to 20 USDC will appear as 10 USDC in a report run with `asOf` before the
+amendment — the amount the invoice actually carried on that date.
+
+If the event log has been pruned past the point needed (see `nostro prune-events`), the function
+throws `AgingHistoryPrunedError` with an `earliestSafeAsOf` date. It never guesses.
+
+```ts
+import { agingReport, AgingHistoryPrunedError } from '@nostro-labs/nostro'
+
+try {
+  const report = await agingReport({ store, tenantId: 'acme', asOf: new Date('2026-10-07') })
+} catch (err) {
+  if (err instanceof AgingHistoryPrunedError) {
+    console.error(`Cannot go back that far. Earliest safe date: ${err.earliestSafeAsOf?.toISOString()}`)
+  }
+}
+```
+
 **CLI:** `nostro report aging [--as-of YYYY-MM-DD] [--buckets 30,60,90] [--json] [--csv]`
+**HTTP:** `GET /v1/reports/aging?asOf=...&buckets=30,60,90`
+
+## Month-end
+
+Closing a period now runs a check first; a close that would book the month wrongly writes nothing.
+
+```sh
+nostro period check --through 2026-10-31      # what stands in the way
+nostro period close --through 2026-10-31 --note "October"
+nostro period close --through 2026-10-31 --accept-open "dispute #77 still open"
+nostro period reopen --reason "late October payment to book"
+nostro period list                            # every close and reopen, oldest first
+```
+
+`check` reports four blockers, each with the ids (at most 20) and exact counts:
+
+| Blocker | Why it blocks |
+|---|---|
+| Pending movements | a payment arrived but was never decided, so the month would miss it |
+| Open exceptions | a person still owes the books a decision |
+| Watched accounts behind | the last successful sync does not cover the period, or never ran |
+| Decided movements unposted | money the movements hold that no journal entry carries |
+
+Money left in `unapplied` and `unexplained` accounts is printed as a warning only, because a
+business may legitimately leave it open; it never blocks a close on its own. `check` exits 1 when
+there is a blocker.
+
+A close runs the same check in the same transaction, under the period lock, so nothing can slip
+between the check and the close. With a blocker it closes nothing and exits non-zero, unless
+`--accept-open <reason>` records why the business accepted it; the reason and the counts at that
+moment are stored with the close and shown by `period list`. A close at or before the active one is
+refused with `journal_period_backwards`: reopening, which demands a reason, is the audited way back.
+The history lists closes made before this change too; those rows simply carry no acceptance reason.
+
+**HTTP:** `GET /v1/periods`, `GET /v1/periods/check?through=...` (422 when blocked),
+`POST /v1/periods/close`, `POST /v1/periods/reopen`; the last two need the `journal` scope.
 
 
 ## Refunds

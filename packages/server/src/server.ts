@@ -24,6 +24,8 @@ import {
   accountLedger,
   DEFAULT_STRATEGIES,
   allocationJson,
+  agingReport,
+  AgingHistoryPrunedError,
   balanceSheet,
   consumerStatusJson,
   decideException,
@@ -39,12 +41,16 @@ import {
   journalCsvRows,
   journalEntryJson,
   moveAccount,
+  checkPeriod,
+  closePeriod,
+  reopenPeriod,
   movementJson,
   outboxEventJson,
   expectationMatches,
   parseAsset,
   postManualEntry,
   replayDecisions,
+  reportChanges,
   resolutionJson,
   rewindConsumer,
   rewindJson,
@@ -883,7 +889,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
 
       // ---- Reports (issue #56, #57) ----------------------------------------
 
-      v1.get<{ Querystring: { asOf?: string; entityId?: string } }>(
+      v1.get<{ Querystring: { asOf?: string; knownAt?: string; entityId?: string } }>(
         '/reports/trial-balance',
         {
           schema: {
@@ -892,6 +898,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
               additionalProperties: false,
               properties: {
                 asOf: { type: 'string', format: 'date-time' },
+                knownAt: { type: 'string', format: 'date-time' },
                 entityId: { type: 'string', minLength: 1, maxLength: 100 },
               },
             },
@@ -899,7 +906,8 @@ export function createServer(options: ServerOptions): FastifyInstance {
         },
         async ({ tenantId, query: q }) => {
           const asOf = q.asOf !== undefined ? new Date(q.asOf) : undefined
-          const report = await trialBalance({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...entityFilter(q) })
+          const knownAt = q.knownAt !== undefined ? new Date(q.knownAt) : undefined
+          const report = await trialBalance({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...(knownAt !== undefined ? { knownAt } : {}), ...entityFilter(q) })
           return {
             balanced: report.balanced,
             assetTotals: report.assetTotals.map((t) => ({ asset: t.asset, net: t.net.toString() })),
@@ -914,7 +922,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
         },
       )
 
-      v1.get<{ Querystring: { account: string; asset: string; from?: string; to?: string; entityId?: string } }>(
+      v1.get<{ Querystring: { account: string; asset: string; from?: string; to?: string; knownAt?: string; entityId?: string } }>(
         '/reports/ledger',
         {
           schema: {
@@ -927,6 +935,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
                 asset: { type: 'string' },
                 from: { type: 'string', format: 'date-time' },
                 to: { type: 'string', format: 'date-time' },
+                knownAt: { type: 'string', format: 'date-time' },
                 entityId: { type: 'string', minLength: 1, maxLength: 100 },
               },
             },
@@ -935,6 +944,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
         async ({ tenantId, query: q }) => {
           const from = q.from !== undefined ? new Date(q.from) : undefined
           const to = q.to !== undefined ? new Date(q.to) : undefined
+          const knownAt = q.knownAt !== undefined ? new Date(q.knownAt) : undefined
           const ledger = await accountLedger({
             store,
             tenantId,
@@ -942,6 +952,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
             asset: q.asset,
             ...(from === undefined ? {} : { from }),
             ...(to === undefined ? {} : { to }),
+            ...(knownAt === undefined ? {} : { knownAt }),
             ...entityFilter(q),
           })
           return {
@@ -966,7 +977,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
         },
       )
 
-      v1.get<{ Querystring: { asOf?: string; entityId?: string } }>(
+      v1.get<{ Querystring: { asOf?: string; knownAt?: string; entityId?: string } }>(
         '/reports/balance-sheet',
         {
           schema: {
@@ -975,6 +986,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
               additionalProperties: false,
               properties: {
                 asOf: { type: 'string', format: 'date-time' },
+                knownAt: { type: 'string', format: 'date-time' },
                 entityId: { type: 'string', minLength: 1, maxLength: 100 },
               },
             },
@@ -982,7 +994,8 @@ export function createServer(options: ServerOptions): FastifyInstance {
         },
         async ({ tenantId, query: q }) => {
           const asOf = q.asOf !== undefined ? new Date(q.asOf) : undefined
-          const bs = await balanceSheet({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...entityFilter(q) })
+          const knownAt = q.knownAt !== undefined ? new Date(q.knownAt) : undefined
+          const bs = await balanceSheet({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...(knownAt !== undefined ? { knownAt } : {}), ...entityFilter(q) })
           return {
             asOf: bs.asOf?.toISOString() ?? null,
             balanced: bs.balanced,
@@ -995,7 +1008,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
         },
       )
 
-      v1.get<{ Querystring: { from?: string; to?: string; entityId?: string } }>(
+      v1.get<{ Querystring: { from?: string; to?: string; knownAt?: string; entityId?: string } }>(
         '/reports/income',
         {
           schema: {
@@ -1005,6 +1018,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
               properties: {
                 from: { type: 'string', format: 'date-time' },
                 to: { type: 'string', format: 'date-time' },
+                knownAt: { type: 'string', format: 'date-time' },
                 entityId: { type: 'string', minLength: 1, maxLength: 100 },
               },
             },
@@ -1013,11 +1027,13 @@ export function createServer(options: ServerOptions): FastifyInstance {
         async ({ tenantId, query: q }) => {
           const from = q.from !== undefined ? new Date(q.from) : undefined
           const to = q.to !== undefined ? new Date(q.to) : undefined
+          const knownAt = q.knownAt !== undefined ? new Date(q.knownAt) : undefined
           const stmt = await incomeStatement({
             store,
             tenantId,
             ...(from === undefined ? {} : { from }),
             ...(to === undefined ? {} : { to }),
+            ...(knownAt === undefined ? {} : { knownAt }),
             ...entityFilter(q),
           })
           return {
@@ -1030,6 +1046,255 @@ export function createServer(options: ServerOptions): FastifyInstance {
               asset: l.asset,
               amount: l.amount.toString(),
             })),
+          }
+        },
+      )
+
+      v1.get<{ Querystring: { asOf?: string; buckets?: string; entityId?: string } }>(
+        '/reports/aging',
+        {
+          schema: {
+            querystring: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                asOf: { type: 'string', format: 'date-time' },
+                buckets: { type: 'string' },
+                entityId: { type: 'string', minLength: 1, maxLength: 100 },
+              },
+            },
+          },
+        },
+        async ({ tenantId, query: q }, reply) => {
+          const asOf = q.asOf !== undefined ? new Date(q.asOf) : undefined
+          const buckets = q.buckets !== undefined
+            ? q.buckets.split(',').map((s) => { const n = parseInt(s.trim(), 10); if (isNaN(n)) throw new HttpProblem(400, 'invalid_request', `buckets: ${s} is not an integer`); return n })
+            : undefined
+          try {
+            const report = await agingReport({
+              store,
+              tenantId,
+              ...(asOf !== undefined ? { asOf } : {}),
+              ...(buckets !== undefined ? { buckets } : {}),
+              ...entityFilter(q),
+            })
+            return {
+              tenantId: report.tenantId,
+              asOf: report.asOf.toISOString(),
+              buckets: [...report.buckets],
+              receivables: {
+                items: report.receivables.items.map((i) => ({
+                  expectationId: i.expectationId,
+                  reference: i.reference,
+                  account: i.account,
+                  direction: i.direction,
+                  asset: i.asset,
+                  originalAmount: i.originalAmount.toString(),
+                  remainingAmount: i.remainingAmount.toString(),
+                  dueAt: i.dueAt?.toISOString() ?? null,
+                  daysPastDue: i.daysPastDue,
+                  bucket: i.bucket,
+                })),
+                byAsset: report.receivables.byAsset.map((a) => ({
+                  asset: a.asset,
+                  totalRemaining: a.totalRemaining.toString(),
+                  buckets: a.buckets.map((b) => ({ bucket: b.bucket, count: b.count, total: b.total.toString() })),
+                })),
+              },
+              payables: {
+                items: report.payables.items.map((i) => ({
+                  expectationId: i.expectationId,
+                  reference: i.reference,
+                  account: i.account,
+                  direction: i.direction,
+                  asset: i.asset,
+                  originalAmount: i.originalAmount.toString(),
+                  remainingAmount: i.remainingAmount.toString(),
+                  dueAt: i.dueAt?.toISOString() ?? null,
+                  daysPastDue: i.daysPastDue,
+                  bucket: i.bucket,
+                })),
+                byAsset: report.payables.byAsset.map((a) => ({
+                  asset: a.asset,
+                  totalRemaining: a.totalRemaining.toString(),
+                  buckets: a.buckets.map((b) => ({ bucket: b.bucket, count: b.count, total: b.total.toString() })),
+                })),
+              },
+              unexplainedMoney: {
+                items: report.unexplainedMoney.items.map((i) => ({
+                  movementId: i.movementId,
+                  occurredAt: i.occurredAt.toISOString(),
+                  account: i.account,
+                  role: i.role,
+                  asset: i.asset,
+                  amount: i.amount.toString(),
+                  daysSinceMovement: i.daysSinceMovement,
+                  bucket: i.bucket,
+                  exceptionCode: i.exceptionCode,
+                })),
+                byRoleAndAsset: report.unexplainedMoney.byRoleAndAsset.map((g) => ({
+                  role: g.role,
+                  asset: g.asset,
+                  total: g.total.toString(),
+                  buckets: g.buckets.map((b) => ({ bucket: b.bucket, count: b.count, total: b.total.toString() })),
+                })),
+              },
+            }
+          } catch (err) {
+            if (err instanceof AgingHistoryPrunedError) {
+              return reply.status(422).send({
+                type: 'aging_history_pruned',
+                title: 'Event history pruned',
+                detail: err.message,
+                prunedThrough: err.prunedThrough,
+                earliestSafeAsOf: err.earliestSafeAsOf?.toISOString() ?? null,
+              })
+            }
+            throw err
+          }
+        },
+      )
+
+      v1.get<{ Querystring: { asOf?: string; knownAt: string; knownAtBefore?: string; entityId?: string } }>(
+        '/reports/changes',
+        {
+          schema: {
+            querystring: {
+              type: 'object',
+              required: ['knownAt'],
+              additionalProperties: false,
+              properties: {
+                asOf: { type: 'string', format: 'date-time' },
+                knownAt: { type: 'string', format: 'date-time' },
+                knownAtBefore: { type: 'string', format: 'date-time' },
+                entityId: { type: 'string', minLength: 1, maxLength: 100 },
+              },
+            },
+          },
+        },
+        async ({ tenantId, query: q }) => {
+          const asOf = q.asOf !== undefined ? new Date(q.asOf) : undefined
+          const knownAt = new Date(q.knownAt)
+          const knownAtBefore = q.knownAtBefore !== undefined ? new Date(q.knownAtBefore) : undefined
+          const result = await reportChanges({
+            store,
+            tenantId,
+            knownAt,
+            ...(asOf !== undefined ? { asOf } : {}),
+            ...(knownAtBefore !== undefined ? { knownAtBefore } : {}),
+            ...entityFilter(q),
+          })
+          return {
+            knownAtBefore: result.knownAtBefore?.toISOString() ?? null,
+            knownAt: result.knownAt.toISOString(),
+            entries: result.entries.map((e) => ({
+              id: e.id,
+              seq: e.seq,
+              kind: e.kind,
+              postedAt: e.postedAt.toISOString(),
+              effectiveAt: e.effectiveAt.toISOString(),
+              description: e.description,
+              movementId: e.movementId,
+              accountEffects: Object.fromEntries(
+                Object.entries(e.accountEffects).map(([k, v]) => [k, v.toString()]),
+              ),
+            })),
+          }
+        },
+      )
+
+      // ---- Accounting periods (issue #222) ----------------------------------
+
+      v1.get('/periods', {}, async ({ tenantId }, reply) => {
+        const history = await store.listJournalPeriodHistory(tenantId)
+        return reply.send(history.map((a) => ({
+          action: a.action,
+          through: a.through?.toISOString() ?? null,
+          note: a.note,
+          reason: a.reason,
+          acceptedOpen: a.acceptedOpen,
+          blockerCounts: a.blockerCounts,
+          at: a.at.toISOString(),
+        })))
+      })
+
+      v1.get<{ Querystring: { through: string } }>(
+        '/periods/check',
+        { schema: { querystring: { type: 'object', required: ['through'], additionalProperties: false, properties: { through: { type: 'string', format: 'date-time' } } } } },
+        async ({ tenantId, query: q }, reply) => {
+          const through = new Date(q.through)
+          const report = await checkPeriod({ store, tenantId, through })
+          return reply.status(report.ok ? 200 : 422).send({
+            ok: report.ok,
+            through: report.through.toISOString(),
+            pendingMovements: report.pendingMovements,
+            openExceptions: report.openExceptions,
+            syncBehind: { count: report.syncBehind.count, accounts: report.syncBehind.accounts },
+            unpostedMovements: report.unpostedMovements,
+            openMoney: report.openMoney,
+          })
+        },
+      )
+
+      v1.post<{ Body: { through: string; note?: string; acceptOpen?: string } }>(
+        '/periods/close',
+        {
+          schema: {
+            body: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['through'],
+              properties: {
+                through: { type: 'string', format: 'date-time' },
+                note: { type: 'string', minLength: 1, maxLength: 2000 },
+                acceptOpen: { type: 'string', minLength: 1, maxLength: 2000 },
+              },
+            },
+          },
+        },
+        async ({ tenantId, body }, reply) => {
+          try {
+            await closePeriod({
+              store,
+              tenantId,
+              through: new Date(body.through),
+              ...(body.note !== undefined ? { note: body.note } : {}),
+              ...(body.acceptOpen !== undefined ? { acceptOpen: body.acceptOpen } : {}),
+            })
+            return reply.status(200).send({ closed: true, through: body.through })
+          } catch (err) {
+            if (err instanceof ConstraintError && err.constraint === 'journal_period_has_blockers') {
+              throw new HttpProblem(422, 'journal_period_has_blockers', err.message)
+            }
+            if (err instanceof ConstraintError && err.constraint === 'journal_period_backwards') {
+              throw new HttpProblem(409, 'journal_period_backwards', err.message)
+            }
+            throw err
+          }
+        },
+      )
+
+      v1.post<{ Body: { reason: string } }>(
+        '/periods/reopen',
+        {
+          schema: {
+            body: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['reason'],
+              properties: { reason: { type: 'string', minLength: 1, maxLength: 2000 } },
+            },
+          },
+        },
+        async ({ tenantId, body }, reply) => {
+          try {
+            await reopenPeriod({ store, tenantId, reason: body.reason })
+            return reply.status(200).send({ reopened: true, reason: body.reason })
+          } catch (err) {
+            if (err instanceof ConstraintError && err.constraint === 'journal_period_not_closed') {
+              throw new HttpProblem(409, 'journal_period_not_closed', err.message)
+            }
+            throw err
           }
         },
       )

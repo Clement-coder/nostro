@@ -630,4 +630,12 @@ export const MIGRATIONS: readonly ((s: string) => readonly string[])[] = [
        SELECT tenant_id, destination, 0, '', 1, last_seq, NULL, 0, '{}', '', last_exported_at FROM ${s}.exports`,
   ],
 
+  // Period closes record why blockers were accepted, with their counts. MySQL
+  // does not allow a literal default on TEXT columns: every insert supplies the
+  // value, and rows from before this migration read as an empty object.
+  (s) => [
+    `ALTER TABLE ${s}.journal_period_actions ADD COLUMN accepted_open TEXT`,
+    `ALTER TABLE ${s}.journal_period_actions ADD COLUMN blocker_counts LONGTEXT NOT NULL`,
+  ],
+
 ]

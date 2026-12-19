@@ -884,4 +884,10 @@ PRIMARY KEY (tenant_id, destination)
         FROM exports;
   `,
 
+  // Period closes record why blockers were accepted, with their counts, so an
+  // audit can see what a close deliberately went ahead without.
+  `
+    ALTER TABLE journal_period_actions ADD COLUMN accepted_open TEXT;
+    ALTER TABLE journal_period_actions ADD COLUMN blocker_counts TEXT NOT NULL DEFAULT '{}';
+  `,
 ]

@@ -855,5 +855,11 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
       ON CONFLICT DO NOTHING;
     ${rlsPolicySql(s, RLS_TENANT_SETTING, ['export_batches'])}
   `,
+  // Period closes record why blockers were accepted, with their counts, so an
+  // audit can see what a close deliberately went ahead without.
+  (s) => `
+    ALTER TABLE ${s}.journal_period_actions ADD COLUMN IF NOT EXISTS accepted_open text;
+    ALTER TABLE ${s}.journal_period_actions ADD COLUMN IF NOT EXISTS blocker_counts jsonb NOT NULL DEFAULT '{}'::jsonb;
+  `,
 
 ]
