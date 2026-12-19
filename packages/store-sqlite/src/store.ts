@@ -225,6 +225,11 @@ export function registerJournalFunctions(db: Database.Database): void {
     }) as unknown as AggregateStep,
     result: (state: SumState): string => state.net.toString(),
   })
+  // The append-only delete triggers ask these whether a prune or a tenant removal is under way.
+  // Any other connection that opens the file is doing neither, so it answers no and the triggers
+  // refuse the delete. SqliteStore replaces both with its own on its connections.
+  db.function('nostro_event_prune_allowed', () => 0)
+  db.function('nostro_tenant_removal_allowed', (_tenantId: unknown) => 0)
 }
 
 const money = (amount: unknown, asset: unknown, decimals: unknown): Money =>
@@ -1815,6 +1820,8 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
     )
     const reader = new Database(filename, { readonly: true, timeout: busy })
     super(() => reader)
+    // Reads such as sumAllocations() aggregate with the journal functions too.
+    registerJournalFunctions(reader)
     // Pruning deletes through the reader connection, so the append-only
     // trigger needs the same authorisation function registered there.
     reader.function('nostro_event_prune_allowed', () => Number(this.eventPruneAuthorized))
