@@ -82,7 +82,7 @@ export const query = {
     movementId: { type: 'string', minLength: 1, maxLength: 128 },
     expectationId: { type: 'string', minLength: 1, maxLength: 128 },
   }),
-  events: listQuery({}),
+  events: listQuery({ type: { type: 'string', minLength: 1, maxLength: 512, description: 'Only these event types, comma separated, for example `expectation.settled,expectation.cancelled`.' } }),
   schedules: {
     type: 'object',
     additionalProperties: false,

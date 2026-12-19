@@ -204,3 +204,37 @@ export interface OutboxEventJson {
 export function outboxEventJson(e: OutboxEvent): OutboxEventJson {
   return { id: e.id, seq: e.seq, type: e.type, subjectId: e.subjectId, createdAt: e.createdAt.toISOString(), data: e.payload }
 }
+
+/** Parse `a,b` into known event types. Returns null if any name is not an event type. */
+export function parseEventTypes(text: string): EventType[] | null {
+  const names = text.split(',').map((name) => name.trim()).filter((name) => name !== '')
+  if (names.length === 0 || !names.every((name) => (EVENT_TYPES as readonly string[]).includes(name))) return null
+  return [...new Set(names)] as EventType[]
+}
+
+/**
+ * Events of the chosen types, in order, up to `limit`, read from any store.
+ *
+ * It reads the log in pages of `pageSize` and keeps only the matching events, so a whole page of
+ * other types in between never ends the search early. This works on every store; a store that can
+ * filter in its own query may do it faster, but must return the same events.
+ */
+export async function listEventsOfTypes(
+  store: { listEvents(query: EventQuery): Promise<OutboxEvent[]> },
+  query: EventQuery & { readonly types: readonly EventType[] },
+  pageSize = 500,
+): Promise<OutboxEvent[]> {
+  const wanted = new Set<EventType>(query.types)
+  const out: OutboxEvent[] = []
+  let afterSeq = query.afterSeq
+  for (;;) {
+    const page = await store.listEvents({ tenantId: query.tenantId, limit: pageSize, ...(afterSeq === undefined ? {} : { afterSeq }) })
+    for (const event of page) {
+      if (!wanted.has(event.type)) continue
+      out.push(event)
+      if (query.limit !== undefined && out.length >= query.limit) return out
+    }
+    if (page.length < pageSize) return out
+    afterSeq = page[page.length - 1]!.seq
+  }
+}

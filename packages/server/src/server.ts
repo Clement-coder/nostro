@@ -35,6 +35,8 @@ import {
   scheduleJson,
   explainMovement,
   getConsumerStatus,
+  listEventsOfTypes,
+  parseEventTypes,
   incomeStatement,
   journalCsvRows,
   journalEntryJson,
@@ -709,9 +711,12 @@ export function createServer(options: ServerOptions): FastifyInstance {
         }
       })
 
-      v1.get<{ Querystring: Paging }>('/events', { schema: { querystring: query.events } }, async ({ tenantId, query: q }) => {
+      v1.get<{ Querystring: Paging & { type?: string } }>('/events', { schema: { querystring: query.events } }, async ({ tenantId, query: q }) => {
+        const types = q.type === undefined ? null : parseEventTypes(q.type)
+        if (q.type !== undefined && types === null) throw new HttpProblem(400, 'invalid_request', `Unknown event type in type=${q.type}.`)
         try {
-          return page(await store.listEvents({ tenantId, limit: q.limit, ...after(q) }), q.limit, outboxEventJson)
+          const rows = types === null ? await store.listEvents({ tenantId, limit: q.limit, ...after(q) }) : await listEventsOfTypes(store, { tenantId, limit: q.limit, types, ...after(q) })
+          return page(rows, q.limit, outboxEventJson)
         } catch (err) {
           if (err instanceof EventHistoryPrunedError) {
             throw new HttpProblem(
