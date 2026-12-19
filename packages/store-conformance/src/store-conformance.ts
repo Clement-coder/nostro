@@ -271,16 +271,27 @@ export function describeStoreConformance(
         const mA1 = movement({ tenantId: T, externalId: 'batch-1' })
         const mB1 = movement({ tenantId: T2, externalId: 'batch-b1' })
         const mA2 = movement({ tenantId: T, externalId: 'batch-2' })
-        // Duplicate of mA1 inside the same batch + second tenant + second movement for T
-        const res = await store.transaction((tx) => tx.insertMovements([mA1, mB1, mA1, mA2]))
-        expect(res.inserted.map((m) => m.externalId)).toEqual(['batch-1', 'batch-b1', 'batch-2'])
-        expect(res.duplicates.map((m) => m.externalId)).toEqual(['batch-1'])
-        expect(res.conflicts).toEqual([])
+        if (options.singleTenantWrites === true) {
+          // A batch spanning tenants is refused whole; each tenant's batch keeps its order and duplicates.
+          await expect(store.transaction((tx) => tx.insertMovements([mA1, mB1, mA1, mA2]))).rejects.toThrow(/exactly one tenant/)
+          expect(await store.listMovements({ tenantId: T })).toEqual([])
+          expect(await store.listMovements({ tenantId: T2 })).toEqual([])
+          const res = await store.transaction((tx) => tx.insertMovements([mA1, mA1, mA2]))
+          expect(res.inserted.map((m) => m.externalId)).toEqual(['batch-1', 'batch-2'])
+          expect(res.duplicates.map((m) => m.externalId)).toEqual(['batch-1'])
+          expect((await store.listEvents({ tenantId: T })).map((e) => e.subjectId)).toEqual(res.inserted.map((m) => m.id))
+        } else {
+          // Duplicate of mA1 inside the same batch + second tenant + second movement for T
+          const res = await store.transaction((tx) => tx.insertMovements([mA1, mB1, mA1, mA2]))
+          expect(res.inserted.map((m) => m.externalId)).toEqual(['batch-1', 'batch-b1', 'batch-2'])
+          expect(res.duplicates.map((m) => m.externalId)).toEqual(['batch-1'])
+          expect(res.conflicts).toEqual([])
 
-        const eventsT = await store.listEvents({ tenantId: T })
-        const eventsT2 = await store.listEvents({ tenantId: T2 })
-        expect(eventsT.map((e) => e.subjectId)).toEqual([res.inserted[0]!.id, res.inserted[2]!.id])
-        expect(eventsT2.map((e) => e.subjectId)).toEqual([res.inserted[1]!.id])
+          const eventsT = await store.listEvents({ tenantId: T })
+          const eventsT2 = await store.listEvents({ tenantId: T2 })
+          expect(eventsT.map((e) => e.subjectId)).toEqual([res.inserted[0]!.id, res.inserted[2]!.id])
+          expect(eventsT2.map((e) => e.subjectId)).toEqual([res.inserted[1]!.id])
+        }
 
         // insertExpectations: batch insert + validation error naming the failing index
         const exps = await store.transaction((tx) =>

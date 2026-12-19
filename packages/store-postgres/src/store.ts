@@ -897,7 +897,7 @@ class PgTx extends PgReader implements StoreTx {
       }))
       await this.run(
         `INSERT INTO ${this.s}.events (id, tenant_id, type, subject_id, payload, created_at)
-         SELECT id, tenant_id, type, subject_id, payload::jsonb, created_at
+         SELECT id, tenant_id, type, subject_id, payload, created_at
            FROM jsonb_to_recordset($1::jsonb) AS x(
              ordinal integer, id text, tenant_id text, type text,
              subject_id text, payload text, created_at timestamptz
@@ -1677,31 +1677,51 @@ class PgTx extends PgReader implements StoreTx {
       }
     })
 
+    // The pre-checks above cannot see rows another transaction has not committed yet; the unique
+    // indexes catch those. Insert under a savepoint so such a refusal leaves this transaction usable.
     const createdRows: ExpectationRow[] = []
-    for (let i = 0; i < rowsToInsert.length; i += 1_000) {
-      const chunk = rowsToInsert.slice(i, i + 1_000)
-      const inserted = await this.run<ExpectationRow>(
-        `INSERT INTO ${this.s}.expectations (
-           id, tenant_id, reference, account, direction, asset, decimals, amount, muxed_id,
-           memo_type, memo_value, memo_text, payers, due_at, expires_at, status, metadata,
-           fingerprint_suffix, created_at, updated_at
-         )
-         SELECT id, tenant_id, reference, account, direction, asset, decimals, amount, muxed_id,
-                memo_type, memo_value,
-                CASE WHEN memo_text IS NULL THEN NULL ELSE decode(memo_text, 'base64') END,
-                payers, due_at, expires_at, status, metadata::jsonb, fingerprint_suffix, created_at, updated_at
-           FROM jsonb_to_recordset($1::jsonb) AS x(
-             ordinal integer, id text, tenant_id text, reference text, account text, direction text,
-             asset text, decimals integer, amount numeric, muxed_id numeric,
-             memo_type text, memo_value text, memo_text text, payers text[],
-             due_at timestamptz, expires_at timestamptz, status text, metadata text,
-             fingerprint_suffix numeric, created_at timestamptz, updated_at timestamptz
+    const savepoint = `nostro_${++this.savepoints}`
+    await this.run(`SAVEPOINT ${savepoint}`)
+    try {
+      for (let i = 0; i < rowsToInsert.length; i += 1_000) {
+        const chunk = rowsToInsert.slice(i, i + 1_000)
+        const inserted = await this.run<ExpectationRow>(
+          `INSERT INTO ${this.s}.expectations (
+             id, tenant_id, reference, account, direction, asset, decimals, amount, muxed_id,
+             memo_type, memo_value, memo_text, payers, due_at, expires_at, status, metadata,
+             fingerprint_suffix, created_at, updated_at
            )
-          ORDER BY ordinal
-         RETURNING *`,
-        [JSON.stringify(chunk)],
-      )
-      createdRows.push(...inserted)
+           SELECT id, tenant_id, reference, account, direction, asset, decimals, amount, muxed_id,
+                  memo_type, memo_value,
+                  CASE WHEN memo_text IS NULL THEN NULL ELSE decode(memo_text, 'base64') END,
+                  payers, due_at, expires_at, status, metadata::jsonb, fingerprint_suffix, created_at, updated_at
+             FROM jsonb_to_recordset($1::jsonb) AS x(
+               ordinal integer, id text, tenant_id text, reference text, account text, direction text,
+               asset text, decimals integer, amount numeric, muxed_id numeric,
+               memo_type text, memo_value text, memo_text text, payers text[],
+               due_at timestamptz, expires_at timestamptz, status text, metadata text,
+               fingerprint_suffix numeric, created_at timestamptz, updated_at timestamptz
+             )
+            ORDER BY ordinal
+           RETURNING *`,
+          [JSON.stringify(chunk)],
+        )
+        createdRows.push(...inserted)
+      }
+      await this.run(`RELEASE SAVEPOINT ${savepoint}`)
+    } catch (err) {
+      await this.run(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+      if (isUniqueViolation(err, 'expectations_reference_unique')) {
+        const n = batch.length === 1 ? batch[0]! : undefined
+        throw new ConstraintError(
+          'expectation_reference_unique',
+          n === undefined ? 'a reference in this batch already exists in this tenant' : `reference ${JSON.stringify(n.reference)} already exists in this tenant`,
+        )
+      }
+      if (isUniqueViolation(err, 'expectation_muxed_id_unique')) {
+        throw new ConstraintError('expectation_muxed_id_unique', 'a muxed id in this batch is already used on its account')
+      }
+      throw err
     }
 
     const indexRows: { tenant_id: string; normalized: string; expectation_id: string }[] = []
