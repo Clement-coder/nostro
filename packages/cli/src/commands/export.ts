@@ -1,20 +1,24 @@
-import { createWriteStream } from 'node:fs'
-import { readFile, rm, writeFile } from 'node:fs/promises'
-import { once } from 'node:events'
-import { Readable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
-import { resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, extname, join, resolve } from 'node:path'
+import type { ExportBatch, JournalCsvOptions, Store } from '@nostro-labs/nostro'
 import {
+  QUICKBOOKS_HEADER,
+  QUICKBOOKS_ROW_LIMIT,
+  XERO_HEADER,
+  XERO_LINE_LIMIT,
   allocationCsvRows,
   exceptionCsvRows,
   expectationCsvRows,
   journalBeancountRows,
   journalCsvRows,
-  journalQuickBooksRows,
-  journalXeroRows,
+  journalEntries,
+  journalQuickBooksEntries,
+  journalXeroEntries,
   movementCsvRows,
   parseAsset,
   renderOfx,
+  splitByEntry,
   walletStatement,
 } from '@nostro-labs/nostro'
 import { COMMON, CliError, UsageError, date, flag, integer, positionals, string, tenant } from '../args.js'
@@ -40,7 +44,11 @@ const JOURNAL_ONLY_OPTIONS = [
   'commodity-map',
   'tax-rate',
   'destination',
+  'network',
+  'batch',
 ] as const
+
+const DESTINATION_FORMATS = ['csv', 'quickbooks', 'xero', 'beancount']
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -66,6 +74,197 @@ async function readMap(path: string, cwd: string, label: string): Promise<Readon
   return result
 }
 
+
+/** One output file's rows, in order. File numbers start at 1. */
+interface Part {
+  readonly file: number
+  readonly rows: readonly string[]
+}
+
+async function* single(rows: AsyncIterable<string> | Iterable<string>): AsyncGenerator<Part> {
+  for await (const row of rows) yield { file: 1, rows: [row] }
+}
+
+/** QuickBooks or Xero rows split into files at the row limit, each with its header. */
+async function* split(header: string, entries: AsyncIterable<{ id: string; rows: string[] }>, limit: number): AsyncGenerator<Part> {
+  let current = 0
+  for await (const part of splitByEntry(entries, limit)) {
+    if (part.file !== current) {
+      current = part.file
+      yield { file: current, rows: [header] }
+    }
+    yield part
+  }
+  if (current === 0) yield { file: 1, rows: [header] }
+}
+
+function numbered(path: string, file: number): string {
+  const ext = extname(path)
+  return join(dirname(path), `${basename(path, ext)}-${file}${ext}`)
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+interface Written {
+  readonly paths: readonly string[]
+  readonly rows: number
+  readonly checksum: string
+}
+
+/**
+ * Write the parts. To a file, each part goes to a temporary file first; only
+ * when all are complete are they renamed into place, so either all files are
+ * written or none. `beforeCommit` runs between the two (to claim a batch).
+ */
+async function emit(
+  parts: AsyncIterable<Part>,
+  output: string | undefined,
+  force: boolean,
+  io: Parameters<Command['run']>[1],
+  beforeCommit: (checksum: string) => Promise<void> = async () => {},
+): Promise<Written> {
+  const hash = createHash('sha256')
+  let rows = 0
+  if (output === undefined) {
+    // Hold back output until it is known to fit in one file.
+    const held: string[] = []
+    for await (const part of parts) {
+      if (part.file > 1) throw new CliError('This export needs more than one file; pass --output <file> to split it.')
+      for (const row of part.rows) {
+        held.push(row)
+        hash.update(row)
+        rows += 1
+      }
+    }
+    const checksum = hash.digest('hex')
+    await beforeCommit(checksum)
+    for (const row of held) await write(io.stdout, row)
+    return { paths: [], rows, checksum }
+  }
+
+  const target = resolve(io.cwd, output)
+  const temps = new Map<number, string>()
+  const handles = new Map<number, Awaited<ReturnType<typeof open>>>()
+  const cleanup = async () => {
+    for (const handle of handles.values()) await handle.close().catch(() => {})
+    for (const temp of temps.values()) await rm(temp, { force: true })
+  }
+  try {
+    if (!force && (await exists(target))) throw new CliError(`${target} exists; pass --force to overwrite it.`)
+    for await (const part of parts) {
+      if (io.signal?.aborted === true) throw new CliError('Export aborted.')
+      let handle = handles.get(part.file)
+      if (handle === undefined) {
+        const temp = `${target}.${process.pid}.${part.file}.partial`
+        temps.set(part.file, temp)
+        handle = await open(temp, 'wx')
+        handles.set(part.file, handle)
+      }
+      for (const row of part.rows) {
+        await handle.write(row)
+        hash.update(row)
+        rows += 1
+      }
+    }
+    for (const handle of handles.values()) await handle.close()
+    handles.clear()
+    if (temps.size === 0) {
+      const temp = `${target}.${process.pid}.1.partial`
+      await writeFile(temp, '', { flag: 'wx' })
+      temps.set(1, temp)
+    }
+  } catch (err) {
+    await cleanup()
+    throw err
+  }
+
+  const finals = [...temps.keys()].sort((a, b) => a - b).map((file) => [file, temps.size === 1 ? target : numbered(target, file)] as const)
+  if (!force) {
+    for (const [, path] of finals) {
+      if (await exists(path)) {
+        await cleanup()
+        throw new CliError(`${path} exists; pass --force to overwrite it.`)
+      }
+    }
+  }
+  const checksum = hash.digest('hex')
+  try {
+    await beforeCommit(checksum)
+  } catch (err) {
+    await cleanup()
+    throw err
+  }
+  const done: string[] = []
+  try {
+    for (const [file, path] of finals) {
+      await rename(temps.get(file)!, path)
+      done.push(path)
+    }
+  } catch (err) {
+    // Half an export is worse than none.
+    for (const path of done) await rm(path, { force: true })
+    await cleanup()
+    throw err
+  }
+  return { paths: finals.map(([, path]) => path), rows, checksum }
+}
+
+/** The last journal seq, read in pages so memory stays bounded. */
+async function lastSeq(store: Store, tenantId: string, afterSeq: number | undefined): Promise<number> {
+  let cursor = afterSeq
+  let last = afterSeq ?? 0
+  for (;;) {
+    const page = await store.listJournalEntries({ tenantId, limit: 500, ...(cursor === undefined ? {} : { afterSeq: cursor }) })
+    if (page.length === 0) return last
+    last = page[page.length - 1]!.seq
+    cursor = last
+    if (page.length < 500) return last
+  }
+}
+
+/** Line count and debit totals per asset for a batch's entries. */
+async function controlTotals(options: JournalCsvOptions): Promise<{ lineCount: number; totals: Record<string, string> }> {
+  let lineCount = 0
+  const sums = new Map<string, { raw: bigint; decimals: number }>()
+  for await (const entry of journalEntries(options)) {
+    for (const line of entry.lines) {
+      if (options.entityId !== undefined && line.entityId !== options.entityId) continue
+      lineCount += 1
+      if (line.side !== 'debit') continue
+      const prior = sums.get(line.amount.asset) ?? { raw: 0n, decimals: line.amount.decimals }
+      sums.set(line.amount.asset, { raw: prior.raw + line.amount.raw, decimals: line.amount.decimals })
+    }
+  }
+  const totals: Record<string, string> = {}
+  for (const [asset, { raw, decimals }] of [...sums].sort(([a], [b]) => a.localeCompare(b))) {
+    const digits = raw.toString().padStart(decimals + 1, '0')
+    totals[asset] = decimals === 0 ? digits : `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`
+  }
+  return { lineCount, totals }
+}
+
+function batchJson(batch: ExportBatch): Record<string, unknown> {
+  return {
+    destination: batch.destination,
+    number: batch.number,
+    format: batch.format === '' ? null : batch.format,
+    firstSeq: batch.firstSeq,
+    lastSeq: batch.lastSeq,
+    entity: batch.entityId,
+    lineCount: batch.lineCount,
+    totals: batch.totals,
+    checksum: batch.checksum === '' ? null : batch.checksum,
+    createdAt: batch.createdAt.toISOString(),
+  }
+}
+
 export const exportJournal: Command = {
   name: 'export',
   summary: 'Export the journal, movements, expectations, exceptions or allocations',
@@ -77,33 +276,50 @@ Payer-written memo text is never written unless --include-memo is given with mov
 
 Options:
   --format <format>   journal only: csv (default), ofx, quickbooks, xero or beancount
-  --decimals <n>     Journal only: round CSV amounts to n decimal places (0–38)
+  --decimals <n>      csv, quickbooks and xero: round amounts to n places (0–38), carrying
+                      the remainder; quickbooks and xero default to 2. See docs/journal.md.
   --from <date>       On or after this (journal effective date; movements occurred_at;
                       expectations/allocations created_at; exceptions opened_at)
   --to <date>         Strictly before this, using the same field as --from
   --include-memo      Add the memo_value column to movements (default: omitted)
-  --account <G...>    Journal only: wallet account to export; required with --format ofx
-  --asset <id>        Full asset id (CODE:ISSUER, or native); required with ofx
-  --currency <code>   ISO 4217 code for the OFX CURDEF; required unless the asset code is one
+  --account <G...>    ofx: the wallet's Stellar address (or a full ledger account code)
+  --network <name>    ofx: the network, when the address has records on more than one
+  --asset <id>        Full asset id (CODE:ISSUER, or native). ofx: required.
+                      quickbooks, xero: export only this asset's lines
+  --currency <code>   ofx: ISO 4217 code for CURDEF; required unless the asset code is one
   --entity <id>       Only lines belonging to this entity
-  --output <file>     Write to this file; it must not exist, unless --force
-  --force             Overwrite --output if it exists
+  --output <file>     Write to this file; it must not exist, unless --force. A long
+                      quickbooks or xero export is split into <file>-1, <file>-2, ...
+  --force             Overwrite --output (and every split file) if it exists
   --account-map <file> JSON map from nostro account codes to QuickBooks names or Xero codes
   --commodity-map <file> JSON map from full asset ids (CODE:ISSUER) to Beancount commodities
   --tax-rate <name>   Xero tax rate already configured in the organisation (default "No Tax")
+  --destination <name> Export, as the next numbered batch, every entry not yet sent to
+                      this destination. Not with --from or --to. csv, quickbooks, xero
+                      or beancount; the format and --entity are fixed by the first batch.
+  --batch <n>         With --destination: write batch n again. Exits 1 if it differs.
+  --batches           List batches (of --destination, or all); with --json, as JSON
+  --json              With --batches only
   --db <path|url>     SQLite file, or a postgres:// URL (env NOSTRO_DB; default ./nostro.db)
   --tenant <id>       Whose records to use (env NOSTRO_TENANT; default "default")
-  --destination       Name of the export destination high-water mark to use (default: none)
   -h, --help          Show this help
+
+Examples:
+  nostro export --format quickbooks --asset USDC:GA5Z... --account-map qb.json --output qb.csv
+  nostro export --format ofx --account G... --asset USDC:GA5Z... --currency USD \\
+    --from 2026-10-01 --to 2026-11-01 --output wallet.ofx
+  nostro export --destination books --format beancount --commodity-map assets.json --output b2.beancount
 
 Dates are 2026-10-31 (midnight UTC) or an instant with its offset, 2026-10-31T17:00:00+01:00.`,
   options: {
     ...options,
+    json: { type: 'boolean' },
     format: { type: 'string' },
     decimals: { type: 'string' },
     from: { type: 'string' },
     to: { type: 'string' },
     account: { type: 'string' },
+    network: { type: 'string' },
     asset: { type: 'string' },
     currency: { type: 'string' },
     entity: { type: 'string' },
@@ -114,6 +330,8 @@ Dates are 2026-10-31 (midnight UTC) or an instant with its offset, 2026-10-31T17
     'commodity-map': { type: 'string' },
     'tax-rate': { type: 'string' },
     destination: { type: 'string' },
+    batch: { type: 'string' },
+    batches: { type: 'boolean' },
   },
   async run(args, io) {
     const kindArg = positionals(args, 1)[0]
@@ -122,10 +340,13 @@ Dates are 2026-10-31 (midnight UTC) or an instant with its offset, 2026-10-31T17
     }
     const kind = (kindArg ?? 'journal') as ExportKind
     const recordExport = kind !== 'journal'
+    const showBatches = flag(args, 'batches')
+    if (flag(args, 'json') && !showBatches) throw new UsageError('--json only applies with --batches.')
     if (recordExport) {
       for (const name of JOURNAL_ONLY_OPTIONS) {
         if (string(args, name) !== undefined) throw new UsageError(`--${name} only applies to journal exports.`)
       }
+      if (showBatches) throw new UsageError('--batches only applies to journal exports.')
       if (kind !== 'movements' && flag(args, 'include-memo')) {
         throw new UsageError('--include-memo only applies to movements exports.')
       }
@@ -136,23 +357,33 @@ Dates are 2026-10-31 (midnight UTC) or an instant with its offset, 2026-10-31T17
     const from = date(args, 'from')
     const to = date(args, 'to')
     if (from !== undefined && to !== undefined && from >= to) throw new UsageError('--from must be before --to.')
-    const format = string(args, 'format') ?? 'csv'
-    const decimals = string(args, 'decimals') === undefined ? undefined : integer(args, 'decimals', 7, 0, 38)
-    if (decimals !== undefined && format !== 'csv') throw new UsageError('--decimals only applies to CSV exports.')
+    const formatArg = string(args, 'format')
+    let format = formatArg ?? 'csv'
     if (!['csv', 'ofx', 'quickbooks', 'xero', 'beancount'].includes(format)) {
       throw new UsageError('--format must be csv, ofx, quickbooks, xero or beancount.')
     }
+    const decimalsArg = string(args, 'decimals') === undefined ? undefined : integer(args, 'decimals', 7, 0, 38)
+    if (decimalsArg !== undefined && !['csv', 'quickbooks', 'xero'].includes(format)) {
+      throw new UsageError('--decimals only applies to csv, quickbooks and xero exports.')
+    }
     const ofxAccount = string(args, 'account')
-    const ofxAsset = string(args, 'asset')
+    const assetArg = string(args, 'asset')
     const ofxCurrency = string(args, 'currency')
-    const entityId = string(args, 'entity')
+    const ofxNetwork = string(args, 'network')
+    const entityArg = string(args, 'entity')
     if (format === 'ofx') {
       if (ofxAccount === undefined) throw new UsageError('--format ofx requires --account <G...>.')
-      if (ofxAsset === undefined) throw new UsageError('--format ofx requires --asset <id>.')
+      if (assetArg === undefined) throw new UsageError('--format ofx requires --asset <id>.')
       if (from === undefined || to === undefined) throw new UsageError('--format ofx requires --from and --to.')
-    } else if (ofxAccount !== undefined || ofxAsset !== undefined || ofxCurrency !== undefined) {
-      throw new UsageError('--account, --asset and --currency only apply to OFX exports.')
+    } else {
+      if (ofxAccount !== undefined || ofxCurrency !== undefined || ofxNetwork !== undefined) {
+        throw new UsageError('--account, --network and --currency only apply to OFX exports.')
+      }
+      if (assetArg !== undefined && format !== 'quickbooks' && format !== 'xero') {
+        throw new UsageError('--asset only applies to ofx, quickbooks and xero exports.')
+      }
     }
+    const assetId = assetArg === undefined ? undefined : parseAsset(assetArg)
     const accountMapPath = string(args, 'account-map')
     const commodityMapPath = string(args, 'commodity-map')
     const taxRate = string(args, 'tax-rate')
@@ -172,163 +403,214 @@ Dates are 2026-10-31 (midnight UTC) or an instant with its offset, 2026-10-31T17
       throw new UsageError('--tax-rate only applies to xero exports.')
     }
     const output = string(args, 'output')
-    if (output === undefined && flag(args, 'force')) throw new UsageError('--force only applies with --output.')
+    const force = flag(args, 'force')
+    if (output === undefined && force) throw new UsageError('--force only applies with --output.')
 
     const destination = string(args, 'destination')
-    const showBatches = flag(args, 'batches')
-    let ofxContent: string | undefined
-    let throughSeq = 0
-    let afterSeq: number | undefined
+    const batchArg = string(args, 'batch') === undefined ? undefined : integer(args, 'batch', 1, 1, Number.MAX_SAFE_INTEGER)
+    if (destination !== undefined) {
+      if (from !== undefined || to !== undefined) {
+        throw new UsageError('--from and --to cannot be used with --destination; a batch holds every entry not yet exported.')
+      }
+      if (!showBatches && !DESTINATION_FORMATS.includes(format)) {
+        throw new UsageError('--destination applies to csv, quickbooks, xero and beancount exports.')
+      }
+    }
+    if (batchArg !== undefined && destination === undefined) throw new UsageError('--batch requires --destination <name>.')
+    if (batchArg !== undefined && showBatches) throw new UsageError('--batch and --batches cannot be used together.')
 
     // Remote mode has only journal.csv on the API. Other formats need the
-    // store, and the export high-water mark lives in the store too.
+    // store, and export batches live in the store too.
     if (remote(args, io) !== undefined) {
       if (format !== 'csv') throw new UsageError(`--format ${format} needs a local database; --api can export csv only.`)
-      if (decimals !== undefined) throw new UsageError('--decimals needs a local database; --api exports exact amounts.')
+      if (decimalsArg !== undefined) throw new UsageError('--decimals needs a local database; --api exports exact amounts.')
       if (destination !== undefined || showBatches) throw new UsageError('--destination and --batches need a local database.')
       const text = await withBackend(args, io, (backend) =>
         backend.journalCsv({
           tenantId,
           ...(from === undefined ? {} : { from }),
           ...(to === undefined ? {} : { to }),
-          ...(entityId === undefined ? {} : { entityId }),
+          ...(entityArg === undefined ? {} : { entityId: entityArg }),
         }),
       )
       if (output === undefined) {
         await write(io.stdout, text)
       } else {
         const path = resolve(io.cwd, output)
-        await writeFile(path, text, { encoding: 'utf8', flag: flag(args, 'force') ? 'w' : 'wx' })
+        await writeFile(path, text, { encoding: 'utf8', flag: force ? 'w' : 'wx' })
         await write(io.stdout, `Wrote journal line(s) to ${path}.\n`)
       }
       return 0
     }
 
     return withStore(args, io, async (store) => {
-      let rows: AsyncGenerator<string>
-      let rowNoun: string
-      if (recordExport) {
-        const range = {
-          store,
-          tenantId,
-          ...(from === undefined ? {} : { from }),
-          ...(to === undefined ? {} : { to }),
-        }
-        if (kind === 'movements') {
-          rows = movementCsvRows({ ...range, ...(flag(args, 'include-memo') ? { includeMemo: true } : {}) })
-          rowNoun = 'movement row(s)'
-        } else if (kind === 'expectations') {
-          rows = expectationCsvRows(range)
-          rowNoun = 'expectation row(s)'
-        } else if (kind === 'exceptions') {
-          rows = exceptionCsvRows(range)
-          rowNoun = 'exception row(s)'
+      if (showBatches) {
+        const batches = await store.exportListBatches(tenantId, destination)
+        if (flag(args, 'json')) {
+          await write(io.stdout, `${JSON.stringify(batches.map(batchJson), null, 2)}\n`)
         } else {
-          rows = allocationCsvRows(range)
-          rowNoun = 'allocation row(s)'
-        }
-      } else {
-        const mark = destination ? await store.exportGetMark(tenantId, destination) : null
-        afterSeq = mark === null ? undefined : Number(mark)
-        throughSeq = afterSeq ?? 0
-        let cursor = afterSeq
-        for (;;) {
-          if (io.signal?.aborted === true) throw new CliError('Export aborted.')
-          const page = await store.listJournalEntries({ tenantId, limit: 500,
-            ...(cursor === undefined ? {} : { afterSeq: cursor }),
-            ...(from === undefined ? {} : { effectiveFrom: from }),
-            ...(to === undefined ? {} : { effectiveBefore: to }),
-            ...(entityId === undefined ? {} : { entityId }),
-          })
-          if (page.length === 0) break
-          throughSeq = page[page.length - 1]!.seq
-          cursor = throughSeq
-          if (page.length < 500) break
-        }
-        const base = { store, tenantId, throughSeq,
-          ...(afterSeq === undefined ? {} : { afterSeq }),
-          ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }),
-          ...(entityId === undefined ? {} : { entityId }) }
-
-        const accountMap = accountMapPath === undefined ? undefined : await readMap(accountMapPath, io.cwd, 'account')
-        const commodityMap = commodityMapPath === undefined ? undefined : await readMap(commodityMapPath, io.cwd, 'commodity')
-        rowNoun = 'journal line(s)'
-        if (format === 'ofx') {
-          const statement = await walletStatement({
-            store,
-            tenantId,
-            account: ofxAccount!,
-            asset: parseAsset(ofxAsset!),
-            from: from!,
-            to: to!,
-            ...(entityId === undefined ? {} : { entityId }),
-            ...(ofxCurrency === undefined ? {} : { currencyCode: ofxCurrency }),
-          })
-          ofxContent = renderOfx(statement)
-          rows = (async function* () { yield ofxContent! })()
-        } else if (format === 'quickbooks' || format === 'xero') {
-          if (accountMap === undefined) throw new UsageError(`--format ${format} requires --account-map <file>.`)
-          rows =
-            format === 'quickbooks'
-              ? journalQuickBooksRows({ ...base, accountMap })
-              : journalXeroRows({ ...base, accountMap, ...(taxRate === undefined ? {} : { taxRate }) })
-        } else if (format === 'beancount') {
-          if (commodityMap === undefined) throw new UsageError('--format beancount requires --commodity-map <file>.')
-          rows = journalBeancountRows({ ...base, commodityMap })
-        } else {
-          rows = journalCsvRows({ ...base, ...(decimals === undefined ? {} : { decimals }) })
-        }
-      }
-      if (output === undefined) {
-        for await (const row of rows) await write(io.stdout, row)
-      } else {
-        const path = resolve(io.cwd, output)
-        const file = createWriteStream(path, { flags: flag(args, 'force') ? 'w' : 'wx' })
-        try {
-          await once(file, 'open')
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw new CliError(`${path} exists; pass --force to overwrite it.`)
-          throw err
-        }
-        let chunks = 0
-        async function* counted() {
-          for await (const row of rows) {
-            chunks += 1
-            yield row
+          await write(io.stdout, 'destination,number,format,first_seq,last_seq,entity,line_count,totals,checksum,created_at\r\n')
+          for (const b of batches) {
+            const totals = Object.entries(b.totals).map(([asset, total]) => `${asset}=${total}`).join(';')
+            await write(io.stdout, `${[b.destination, b.number, b.format, b.firstSeq, b.lastSeq, b.entityId ?? '', b.lineCount, totals, b.checksum, b.createdAt.toISOString()]
+              .map((cell) => {
+                const text = String(cell)
+                return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
+              }).join(',')}\r\n`)
           }
         }
-        try {
-          // pipeline() waits for drain, and destroys the file on an error at either end.
-          await pipeline(Readable.from(counted()), file)
-        } catch (err) {
-          // Half a ledger is worse than none: leave no partial file behind.
-          await rm(path, { force: true })
-          throw err
+        return 0
+      }
+
+      const accountMap = accountMapPath === undefined ? undefined : await readMap(accountMapPath, io.cwd, 'account')
+      const commodityMap = commodityMapPath === undefined ? undefined : await readMap(commodityMapPath, io.cwd, 'commodity')
+      let entityId = entityArg
+
+      const journalParts = (range: { afterSeq?: number; throughSeq?: number }): { parts: AsyncIterable<Part>; noun: string } => {
+        const decimals = decimalsArg ?? (format === 'quickbooks' || format === 'xero' ? 2 : undefined)
+        const base: JournalCsvOptions = {
+          store, tenantId,
+          ...range,
+          ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }),
+          ...(entityId === undefined ? {} : { entityId }),
+          ...(decimals === undefined ? {} : { decimals }),
         }
+        if (format === 'quickbooks' || format === 'xero') {
+          const options = { ...base, accountMap: accountMap!, ...(assetId === undefined ? {} : { asset: assetId }) }
+          return format === 'quickbooks'
+            ? { parts: split(QUICKBOOKS_HEADER, journalQuickBooksEntries(options), QUICKBOOKS_ROW_LIMIT), noun: 'journal line(s)' }
+            : { parts: split(XERO_HEADER, journalXeroEntries({ ...options, ...(taxRate === undefined ? {} : { taxRate }) }), XERO_LINE_LIMIT), noun: 'journal line(s)' }
+        }
+        if (format === 'beancount') return { parts: single(journalBeancountRows({ ...base, commodityMap: commodityMap! })), noun: 'Beancount' }
+        return { parts: single(journalCsvRows(base)), noun: 'journal line(s)' }
+      }
+
+      const report = async (written: Written, noun: string, prefix = 'Wrote') => {
+        if (written.paths.length === 0) return
+        const where = written.paths.length === 1 ? written.paths[0]! : `${written.paths.length} files: ${written.paths.join(', ')}`
         const message =
           format === 'beancount'
-            ? `Wrote Beancount ledger to ${path}.\n`
+            ? `${prefix} Beancount ledger to ${where}.\n`
             : format === 'ofx'
-              ? `Wrote OFX statement to ${path}.\n`
-              : `Wrote ${Math.max(0, chunks - 1)} ${rowNoun} to ${path}.\n`
+              ? `${prefix} OFX statement to ${where}.\n`
+              : `${prefix} ${Math.max(0, written.rows - written.paths.length)} ${noun} to ${where}.\n`
         await write(io.stdout, message)
       }
 
-      if (destination && throughSeq > (afterSeq ?? 0)) {
-        await store.exportSetMark(tenantId, destination, throughSeq)
+      if (recordExport) {
+        const range = { store, tenantId, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) }
+        let rows: AsyncGenerator<string>
+        let noun: string
+        if (kind === 'movements') {
+          rows = movementCsvRows({ ...range, ...(flag(args, 'include-memo') ? { includeMemo: true } : {}) })
+          noun = 'movement row(s)'
+        } else if (kind === 'expectations') {
+          rows = expectationCsvRows(range)
+          noun = 'expectation row(s)'
+        } else if (kind === 'exceptions') {
+          rows = exceptionCsvRows(range)
+          noun = 'exception row(s)'
+        } else {
+          rows = allocationCsvRows(range)
+          noun = 'allocation row(s)'
+        }
+        await report(await emit(single(rows), output, force, io), noun)
+        return 0
       }
 
-      // List batches if requested
-      if (showBatches) {
-        const batches = await store.exportListBatches(tenantId)
-        const header = 'destination,last_seq,last_exported_at,control_totals,checksum'
-        await write(io.stdout, header + '\r\n')
-        for (const b of batches) {
-          await write(io.stdout, `${b.destination},${b.last_seq},${b.last_exported_at},${b.control_totals},${b.checksum}\r\n`)
+      if (format === 'ofx') {
+        const statement = await walletStatement({
+          store, tenantId, account: ofxAccount!, asset: assetId!, from: from!, to: to!,
+          ...(ofxNetwork === undefined ? {} : { network: ofxNetwork }),
+          ...(entityId === undefined ? {} : { entityId }),
+          ...(ofxCurrency === undefined ? {} : { currencyCode: ofxCurrency }),
+        }).catch((err: unknown) => {
+          throw new CliError(err instanceof Error ? err.message : String(err))
+        })
+        await report(await emit(single([renderOfx(statement)]), output, force, io), '')
+        return 0
+      }
+
+      if (destination === undefined) {
+        const { parts, noun } = journalParts({})
+        await report(await emit(parts, output, force, io), noun)
+        return 0
+      }
+
+      // Destinations: numbered batches, claimed before any file is written.
+      for (;;) {
+        const batches = await store.exportListBatches(tenantId, destination)
+        const fixed = batches.find((b) => b.format !== '')
+        if (batchArg !== undefined) {
+          const batch = batches.find((b) => b.number === batchArg)
+          if (batch === undefined) throw new CliError(`${destination} has no batch ${batchArg}; see nostro export --batches --destination ${destination}.`)
+          if (batch.format === '') throw new CliError(`Batch ${batchArg} of ${destination} has no file to write again.`)
+          if (formatArg !== undefined && formatArg !== batch.format) throw new UsageError(`Batch ${batchArg} of ${destination} is ${batch.format}, not ${formatArg}.`)
+          if (entityArg !== undefined && entityArg !== batch.entityId) throw new UsageError(`Batch ${batchArg} of ${destination} is for entity ${batch.entityId ?? '(all)'}.`)
+          format = batch.format
+          entityId = batch.entityId ?? undefined
+          const { parts, noun } = journalParts({ afterSeq: batch.firstSeq - 1, throughSeq: batch.lastSeq })
+          const written = await emit(parts, output, force, io)
+          await report(written, noun, `Batch ${batch.number}: wrote`)
+          if (written.checksum !== batch.checksum) {
+            await write(io.stderr, `nostro: batch ${batch.number} of ${destination} differs from the file first written ` +
+              `(SHA-256 ${batch.checksum}, now ${written.checksum}); something it contains has changed since, such as a valuation.\n`)
+            return 1
+          }
+          return 0
+        }
+        if (fixed !== undefined) {
+          if (formatArg !== undefined && formatArg !== fixed.format) {
+            throw new UsageError(`${destination} receives ${fixed.format} (batch ${fixed.number}); a different format is refused.`)
+          }
+          if ((entityArg ?? null) !== fixed.entityId) {
+            throw new UsageError(`${destination} receives ${fixed.entityId === null ? 'every entity' : `entity ${fixed.entityId}`} (batch ${fixed.number}); a different --entity is refused.`)
+          }
+          format = fixed.format
+        }
+        const last = batches.at(-1)
+        const afterSeq = last?.lastSeq ?? 0
+        const throughSeq = await lastSeq(store, tenantId, afterSeq)
+        if (throughSeq <= afterSeq) {
+          await write(io.stdout, `Nothing new to export to ${destination}.\n`)
+          return 0
+        }
+        const number = last === undefined ? 1 : last.number + 1
+        const range = { afterSeq, throughSeq }
+        const { parts, noun } = journalParts(range)
+        let lost = false
+        const claim: { batch: ExportBatch | null } = { batch: null }
+        try {
+          const written = await emit(parts, output, force, io, async (checksum) => {
+            const control = await controlTotals({ store, tenantId, ...range, ...(entityId === undefined ? {} : { entityId }) })
+            claim.batch = await store.exportClaimBatch({
+              tenantId, destination, number, format, firstSeq: afterSeq + 1, lastSeq: throughSeq,
+              entityId: entityId ?? null, ...control, checksum,
+            })
+            if (claim.batch === null) {
+              lost = true
+              throw new CliError('lost the race for this batch')
+            }
+          })
+          await report(written, noun, `Batch ${number}: wrote`)
+          return 0
+        } catch (err) {
+          if (lost) continue // Another export took these entries; export what is left, or nothing.
+          if (claim.batch !== null) {
+            const again = ['nostro export', `--destination ${destination}`, `--batch ${number}`]
+            if (format !== 'csv') again.push(`--format ${format}`)
+            if (accountMapPath !== undefined) again.push(`--account-map ${accountMapPath}`)
+            if (commodityMapPath !== undefined) again.push(`--commodity-map ${commodityMapPath}`)
+            if (taxRate !== undefined) again.push(`--tax-rate ${JSON.stringify(taxRate)}`)
+            if (assetArg !== undefined) again.push(`--asset ${assetArg}`)
+            if (decimalsArg !== undefined) again.push(`--decimals ${decimalsArg}`)
+            if (output !== undefined) again.push(`--output ${output}`)
+            const message = err instanceof Error ? err.message : String(err)
+            throw new CliError(`Batch ${number} of ${destination} was claimed but not written (${message}). Nothing is lost; write it with:\n  ${again.join(' ')}`)
+          }
+          throw err
         }
       }
-
-      return 0
     })
   },
 }

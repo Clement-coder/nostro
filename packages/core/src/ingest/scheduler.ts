@@ -158,7 +158,7 @@ export async function schedule(options: SchedulerOptions): Promise<ScheduleRepor
     active.add(key)
     inFlight += 1
     try {
-      const source = sourceMap.get(state.source)!
+      const source = sourceMap.get(`${state.network}:${state.source}`)!
       const syncOpts: SyncOptions = {
         store: options.store,
         source,

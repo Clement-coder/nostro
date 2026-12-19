@@ -4,6 +4,8 @@ import type { Pool, PoolConnection } from 'mysql2/promise'
 import type { ResultSetHeader, RowDataPacket } from 'mysql2'
 import { EventHistoryPrunedError } from '@nostro-labs/nostro'
 import type {
+  ExportBatch,
+  NewExportBatch,
   AccountEntity,
   AccountEntityQuery,
   AccountOpening,
@@ -14,6 +16,7 @@ import type {
   WatchedAccountRow,
   Allocation,
   AllocationQuery,
+  SumAllocationsQuery,
   CursorKey,
   DecisionQuery,
   DecisionRecord,
@@ -69,6 +72,15 @@ import type {
   MovementValuation,
   NewMovementValuation,
   ValuationQuery,
+  RemoveTenantInput,
+  TenantAdminStore,
+  TenantRemovalRecord,
+  TenantSummary,
+} from '@nostro-labs/nostro'
+import {
+  TENANT_DELETE_ORDER,
+  assertNoRemovalBlockers,
+  validateRemoveTenantInput,
 } from '@nostro-labs/nostro'
 import {
   refundParts,
@@ -79,6 +91,7 @@ import {
   ConstraintError,
   NotFoundError,
   TransactionClosedError,
+  ValidationError,
   assertValidNewAccountEntity,
   assertValidNewAccountOpening,
   assertValidNewAllocation,
@@ -110,7 +123,15 @@ import {
   movementDecided,
   movementRecorded,
   sameFacts,
+  SchemaCheckResult,
+  SchemaChecksumError,
+  SchemaManifest,
+  SchemaTableManifest,
+  SchemaVersionError,
+  compareSchemaManifest,
+  verifyLoadedMovements,
 } from '@nostro-labs/nostro'
+import type { DumpRecord, LoadableStore } from '@nostro-labs/nostro'
 import type {
   AccountEntityRow,
   AccountOpeningRow,
@@ -130,7 +151,7 @@ import type {
   ScheduleRow,
 } from './rows.js'
 import { flag, memoColumns, storedOpeningBalance, toAccountEntity, toAccountOpening, toAllocation, toDecisionRecord, toDeliveryAttempt, toEntity, toEvent, toException, toExpectation, toInternalTransferLink, toJournalEntry, toMovement, toRewind, toSchedule, toValuation } from './rows.js'
-import { MIGRATIONS, quoteSchema } from './schema.js'
+import { MIGRATIONS, MIGRATION_CHECKSUMS, isAcceptedMigrationChecksum, quoteSchema } from './schema.js'
 
 export interface MysqlStoreOptions {
   readonly pool?: Pool
@@ -229,6 +250,37 @@ class Where {
   toString(): string {
     return this.clauses.length === 0 ? '' : ` WHERE ${this.clauses.join(' AND ')}`
   }
+}
+
+const MAX_MYSQL_BATCH_ROWS = 1_000
+const MAX_MYSQL_BATCH_BYTES = 2 * 1024 * 1024
+
+function estimateRowBytes(row: readonly unknown[]): number {
+  let bytes = 32
+  for (const v of row) {
+    if (typeof v === 'string') bytes += Buffer.byteLength(v, 'utf8') + 4
+    else if (Buffer.isBuffer(v)) bytes += v.length + 4
+    else bytes += 16
+  }
+  return bytes
+}
+
+function chunkMysqlRows<R extends readonly unknown[]>(rows: readonly R[]): R[][] {
+  const chunks: R[][] = []
+  let current: R[] = []
+  let currentBytes = 0
+  for (const row of rows) {
+    const rowBytes = estimateRowBytes(row)
+    if (current.length > 0 && (current.length >= MAX_MYSQL_BATCH_ROWS || currentBytes + rowBytes > MAX_MYSQL_BATCH_BYTES)) {
+      chunks.push(current)
+      current = []
+      currentBytes = 0
+    }
+    current.push(row)
+    currentBytes += rowBytes
+  }
+  if (current.length > 0) chunks.push(current)
+  return chunks
 }
 
 function valuesSql(rows: readonly (readonly unknown[])[]): { sql: string; params: unknown[] } {
@@ -334,6 +386,25 @@ class MysqlReader implements StoreReader {
     return (await this.run<AllocationRow>(`SELECT * FROM ${this.s}.allocations${w} ORDER BY seq`, w.params)).map(
       toAllocation,
     )
+  }
+
+  async sumAllocations(q: SumAllocationsQuery): Promise<Map<string, bigint>> {
+    const totals = new Map<string, bigint>()
+    if (q.expectationIds.length === 0) return totals
+    for (let i = 0; i < q.expectationIds.length; i += MAX_MYSQL_BATCH_ROWS) {
+      const chunk = q.expectationIds.slice(i, i + MAX_MYSQL_BATCH_ROWS)
+      const rows = await this.run<{ expectation_id: string; total: string }>(
+        `SELECT expectation_id, CAST(SUM(amount) AS CHAR) AS total
+           FROM ${this.s}.allocations
+          WHERE tenant_id = ? AND expectation_id IN (?)
+          GROUP BY expectation_id`,
+        [q.tenantId, chunk],
+      )
+      for (const r of rows) {
+        totals.set(r.expectation_id, BigInt(r.total))
+      }
+    }
+    return totals
   }
 
   async getSchedule(tenantId: string, id: string): Promise<Schedule | null> {
@@ -795,11 +866,31 @@ class MysqlTx extends MysqlReader implements StoreTx {
 
   private async emit(event: NewOutboxEvent | null): Promise<void> {
     if (event === null) return
-    await this.lockTenant(`nostro:events:${this.s}:${event.tenantId}`)
-    await this.run(
-      `INSERT INTO ${this.s}.events (id, tenant_id, type, subject_id, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-      [this.ids(), event.tenantId, event.type, event.subjectId, JSON.stringify(event.payload), this.now()],
-    )
+    await this.emitAll([event])
+  }
+
+  private async emitAll(events: readonly NewOutboxEvent[]): Promise<void> {
+    if (events.length === 0) return
+    const tenants = [...new Set(events.map((e) => e.tenantId))].sort()
+    for (const tenantId of tenants) {
+      await this.lockTenant(`nostro:events:${this.s}:${tenantId}`)
+    }
+    const now = this.now()
+    const rows = events.map((event) => [
+      this.ids(),
+      event.tenantId,
+      event.type,
+      event.subjectId,
+      JSON.stringify(event.payload),
+      now,
+    ])
+    for (const chunk of chunkMysqlRows(rows)) {
+      const insert = valuesSql(chunk)
+      await this.run(
+        `INSERT INTO ${this.s}.events (id, tenant_id, type, subject_id, payload, created_at) VALUES ${insert.sql}`,
+        insert.params,
+      )
+    }
   }
 
   private async lockMovement(tenantId: string, id: string): Promise<Movement> {
@@ -1061,7 +1152,8 @@ class MysqlTx extends MysqlReader implements StoreTx {
 
   async linkInternalTransfer(n: NewInternalTransferLink): Promise<InternalTransferLink> {
     assertValidNewInternalTransferLink(n)
-    const [a, b] = await Promise.all(n.movementIds.map((id) => this.lockMovement(n.tenantId, id))) as [Movement, Movement]
+    const a = await this.lockMovement(n.tenantId, n.movementIds[0])
+    const b = await this.lockMovement(n.tenantId, n.movementIds[1])
     if (a.network !== n.network || b.network !== n.network) {
       throw new ConstraintError('internal_transfer_invalid', 'both movements must be on the transfer network')
     }
@@ -1142,14 +1234,65 @@ class MysqlTx extends MysqlReader implements StoreTx {
 
     const unique: { ordinal: number; movement: NewMovement; id: string }[] = []
     const seen = new Set<string>()
-    const entityIds = await Promise.all(batch.map(async (movement) => {
-      const assignment = await this.getAccountEntity(movement.tenantId, movement.network, movement.account)
-      const entityId = movement.entityId ?? assignment?.entityId ?? null
-      if (entityId !== null && await this.getEntity(movement.tenantId, entityId) === null) {
-        throw new ConstraintError('entity_unknown', `entity ${entityId} does not exist in this tenant`)
+
+    // Batch-resolve account->entity assignments for all distinct (tenantId, network, account) tuples
+    const accountKey = (tenantId: string, network: string, account: string) => `${tenantId}\0${network}\0${account}`
+    const accountTuples = new Map<string, [string, string, string]>()
+    for (const m of batch) {
+      if (m.entityId == null) {
+        const k = accountKey(m.tenantId, m.network, m.account)
+        if (!accountTuples.has(k)) accountTuples.set(k, [m.tenantId, m.network, m.account])
       }
-      return entityId
-    }))
+    }
+    const assignmentByAccount = new Map<string, string>()
+    if (accountTuples.size > 0) {
+      const tupleList = [...accountTuples.values()]
+      for (let i = 0; i < tupleList.length; i += MAX_MYSQL_BATCH_ROWS) {
+        const chunk = tupleList.slice(i, i + MAX_MYSQL_BATCH_ROWS)
+        const tuples = tupleIn(chunk)
+        const rows = await this.run<{ tenant_id: string; network: string; account: string; entity_id: string }>(
+          `SELECT tenant_id, network, account, entity_id FROM ${this.s}.account_entities
+            WHERE (tenant_id, network, account) IN (${tuples.sql})`,
+          tuples.params,
+        )
+        for (const r of rows) {
+          assignmentByAccount.set(accountKey(r.tenant_id, r.network, r.account), r.entity_id)
+        }
+      }
+    }
+
+    const entityIds: (string | null)[] = batch.map((m) =>
+      m.entityId ?? assignmentByAccount.get(accountKey(m.tenantId, m.network, m.account)) ?? null,
+    )
+
+    // Batch-verify all non-null entityIds exist in their respective tenants
+    const entityKey = (tenantId: string, id: string) => `${tenantId}\0${id}`
+    const entityChecks = new Map<string, [string, string]>()
+    for (let i = 0; i < batch.length; i++) {
+      const entityId = entityIds[i]
+      if (entityId !== null) {
+        const k = entityKey(batch[i]!.tenantId, entityId)
+        if (!entityChecks.has(k)) entityChecks.set(k, [batch[i]!.tenantId, entityId])
+      }
+    }
+    if (entityChecks.size > 0) {
+      const foundEntities = new Set<string>()
+      const checkList = [...entityChecks.values()]
+      for (let i = 0; i < checkList.length; i += MAX_MYSQL_BATCH_ROWS) {
+        const chunk = checkList.slice(i, i + MAX_MYSQL_BATCH_ROWS)
+        const tuples = tupleIn(chunk)
+        const rows = await this.run<{ tenant_id: string; id: string }>(
+          `SELECT tenant_id, id FROM ${this.s}.entities WHERE (tenant_id, id) IN (${tuples.sql})`,
+          tuples.params,
+        )
+        for (const r of rows) foundEntities.add(entityKey(r.tenant_id, r.id))
+      }
+      for (const [k, pair] of entityChecks) {
+        if (!foundEntities.has(k)) {
+          throw new ConstraintError('entity_unknown', `entity ${pair[1]} does not exist in this tenant`)
+        }
+      }
+    }
     const inputRows = batch.map((movement, ordinal) => {
       const key = JSON.stringify([movement.tenantId, movement.network, movement.source, movement.externalId])
       const [memoType, memoValue, memoText] = memoColumns(movement.memo)
@@ -1191,21 +1334,23 @@ class MysqlTx extends MysqlReader implements StoreTx {
 
     const uniqueOrdinals = new Set(unique.map(({ ordinal }) => ordinal))
     const uniqueRows = inputRows.filter(({ ordinal }) => uniqueOrdinals.has(ordinal)).map(({ row }) => row)
-    const insert = valuesSql(uniqueRows)
-    await this.run(
-      `INSERT INTO ${this.s}.movements (
-         id, tenant_id, network, source, external_id, revision, account, entity_id, direction, kind,
-         asset, decimals, amount, counterparty, muxed_id, memo_type, memo_value, memo_text,
-         ledger, tx_hash, operation_id, occurred_at, enrichment, disposition, ignored_reason, created_at
-       ) VALUES ${insert.sql}
-       ON DUPLICATE KEY UPDATE id = id`,
-      insert.params,
-    )
+    for (const chunk of chunkMysqlRows(uniqueRows)) {
+      const insert = valuesSql(chunk)
+      await this.run(
+        `INSERT INTO ${this.s}.movements (
+           id, tenant_id, network, source, external_id, revision, account, entity_id, direction, kind,
+           asset, decimals, amount, counterparty, muxed_id, memo_type, memo_value, memo_text,
+           ledger, tx_hash, operation_id, occurred_at, enrichment, disposition, ignored_reason, created_at
+         ) VALUES ${insert.sql}
+         ON DUPLICATE KEY UPDATE id = id`,
+        insert.params,
+      )
+    }
 
     const keys = unique.map(({ movement }) => [movement.tenantId, movement.network, movement.source, movement.externalId])
     const existingRows: MovementRow[] = []
-    for (let i = 0; i < keys.length; i += 200) {
-      const chunk = keys.slice(i, i + 200)
+    for (let i = 0; i < keys.length; i += MAX_MYSQL_BATCH_ROWS) {
+      const chunk = keys.slice(i, i + MAX_MYSQL_BATCH_ROWS)
       if (chunk.length === 0) continue
       const tuples = tupleIn(chunk)
       existingRows.push(...await this.run<MovementRow>(
@@ -1238,9 +1383,7 @@ class MysqlTx extends MysqlReader implements StoreTx {
         conflicts.push({ existing, incoming: movement })
       }
     }
-    for (const m of inserted) {
-      await this.emit(movementRecorded(m))
-    }
+    await this.emitAll(inserted.map(movementRecorded))
     return { inserted, duplicates, conflicts }
   }
 
@@ -1304,109 +1447,240 @@ class MysqlTx extends MysqlReader implements StoreTx {
     return toDecisionRecord(row!)
   }
 
-  async insertExpectation(n: NewExpectation): Promise<Expectation> {
-    assertValidNewExpectation(n)
-    const taken = () =>
-      new ConstraintError(
-        'expectation_reference_unique',
-        `reference ${JSON.stringify(n.reference)} already exists in this tenant`,
+  async insertExpectations(batch: readonly NewExpectation[]): Promise<Expectation[]> {
+    for (let i = 0; i < batch.length; i++) {
+      try {
+        assertValidNewExpectation(batch[i]!)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (err instanceof ValidationError) throw new ValidationError(`expectation at index ${i}: ${msg}`)
+        throw new Error(`expectation at index ${i}: ${msg}`)
+      }
+    }
+    if (batch.length === 0) return []
+
+    const seenRefs = new Set<string>()
+    for (let i = 0; i < batch.length; i++) {
+      const n = batch[i]!
+      const refKey = `${n.tenantId}\0${n.reference}`
+      if (seenRefs.has(refKey)) {
+        throw new ConstraintError(
+          'expectation_reference_unique',
+          `expectation at index ${i}: reference ${JSON.stringify(n.reference)} already exists in this tenant`,
+        )
+      }
+      seenRefs.add(refKey)
+    }
+
+    const existingRefs = new Set<string>()
+    for (let i = 0; i < batch.length; i += MAX_MYSQL_BATCH_ROWS) {
+      const chunk = batch.slice(i, i + MAX_MYSQL_BATCH_ROWS).map((n) => [n.tenantId, n.reference])
+      const tuples = tupleIn(chunk)
+      const rows = await this.run<{ tenant_id: string; reference: string }>(
+        `SELECT tenant_id, reference FROM ${this.s}.expectations WHERE (tenant_id, reference) IN (${tuples.sql})`,
+        tuples.params,
       )
-    if ((await this.getExpectationByReference(n.tenantId, n.reference)) !== null) throw taken()
-
-    await this.lockTenant(`nostro:muxed:${this.s}:${n.tenantId}:${n.account}`)
-    let muxedId: bigint | null
-    if (n.muxedId === 'issue') {
-      const rows = await this.run<{ max: string | null }>(`SELECT CAST(MAX(muxed_id) AS CHAR) AS max FROM ${this.s}.expectations WHERE tenant_id = ? AND account = ? AND muxed_id IS NOT NULL`, [n.tenantId, n.account])
-      const max = rows[0]?.max == null ? 0n : BigInt(rows[0].max)
-      muxedId = issueMuxedId(max)
-    } else {
-      muxedId = n.muxedId ?? null
+      for (const r of rows) existingRefs.add(`${r.tenant_id}\0${r.reference}`)
     }
-    if (muxedId !== null) {
-      const rows = await this.run<{ id: string }>(`SELECT id FROM ${this.s}.expectations WHERE tenant_id = ? AND account = ? AND muxed_id = ?`, [n.tenantId, n.account, muxedId.toString()])
-      if (rows.length > 0) throw new ConstraintError('expectation_muxed_id_unique', `muxed id ${muxedId.toString()} is already used on account ${n.account}`)
+    for (let i = 0; i < batch.length; i++) {
+      const n = batch[i]!
+      if (existingRefs.has(`${n.tenantId}\0${n.reference}`)) {
+        throw new ConstraintError(
+          'expectation_reference_unique',
+          `expectation at index ${i}: reference ${JSON.stringify(n.reference)} already exists in this tenant`,
+        )
+      }
     }
 
-    const [memoType, memoValue, memoText] = memoColumns(n.memo)
+    const muxedAccounts = new Map<string, { tenantId: string; account: string }>()
+    for (const n of batch) {
+      if (n.muxedId != null) {
+        const k = `${n.tenantId}\0${n.account}`
+        if (!muxedAccounts.has(k)) muxedAccounts.set(k, { tenantId: n.tenantId, account: n.account })
+      }
+    }
+    const maxMuxedByAccount = new Map<string, bigint>()
+    const usedMuxed = new Set<string>()
+    if (muxedAccounts.size > 0) {
+      const sortedAccounts = [...muxedAccounts.values()].sort((a, b) =>
+        `${a.tenantId}\0${a.account}`.localeCompare(`${b.tenantId}\0${b.account}`),
+      )
+      for (const a of sortedAccounts) {
+        await this.lockTenant(`nostro:muxed:${this.s}:${a.tenantId}:${a.account}`)
+      }
+      if (batch.some((n) => n.muxedId === 'issue')) {
+        const tuples = tupleIn(sortedAccounts.map((a) => [a.tenantId, a.account]))
+        const rows = await this.run<{ tenant_id: string; account: string; max: string | null }>(
+          `SELECT tenant_id, account, CAST(MAX(muxed_id) AS CHAR) AS max
+             FROM ${this.s}.expectations
+            WHERE (tenant_id, account) IN (${tuples.sql}) AND muxed_id IS NOT NULL
+            GROUP BY tenant_id, account`,
+          tuples.params,
+        )
+        for (const r of rows) {
+          maxMuxedByAccount.set(`${r.tenant_id}\0${r.account}`, r.max == null ? 0n : BigInt(r.max))
+        }
+      }
+      const explicitMuxed = batch
+        .filter((n) => typeof n.muxedId === 'bigint')
+        .map((n) => [n.tenantId, n.account, (n.muxedId as bigint).toString()])
+      if (explicitMuxed.length > 0) {
+        const tuples = tupleIn(explicitMuxed)
+        const rows = await this.run<{ tenant_id: string; account: string; muxed_id: string }>(
+          `SELECT tenant_id, account, CAST(muxed_id AS CHAR) AS muxed_id
+             FROM ${this.s}.expectations
+            WHERE (tenant_id, account, muxed_id) IN (${tuples.sql})`,
+          tuples.params,
+        )
+        for (const r of rows) usedMuxed.add(`${r.tenant_id}\0${r.account}\0${r.muxed_id}`)
+      }
+    }
+
+    const fpBuckets = new Map<string, { tenantId: string; account: string; asset: string }>()
+    for (const n of batch) {
+      if (n.fingerprintSuffix === 'allocate') {
+        const k = `${n.tenantId}\0${n.account}\0${n.amount.asset}`
+        if (!fpBuckets.has(k)) fpBuckets.set(k, { tenantId: n.tenantId, account: n.account, asset: n.amount.asset })
+      }
+    }
+    const takenFpByBucket = new Map<string, Set<bigint>>()
+    if (fpBuckets.size > 0) {
+      const sortedBuckets = [...fpBuckets.values()].sort((a, b) =>
+        `${a.tenantId}\0${a.account}\0${a.asset}`.localeCompare(`${b.tenantId}\0${b.account}\0${b.asset}`),
+      )
+      for (const b of sortedBuckets) {
+        await this.lockTenant(`nostro:fingerprint:${this.s}:${b.tenantId}:${b.account}:${b.asset}`)
+      }
+      const tuples = tupleIn(sortedBuckets.map((b) => [b.tenantId, b.account, b.asset]))
+      const rows = await this.run<{ tenant_id: string; account: string; asset: string; fingerprint_suffix: string }>(
+        `SELECT tenant_id, account, asset, CAST(fingerprint_suffix AS CHAR) AS fingerprint_suffix
+           FROM ${this.s}.expectations
+          WHERE (tenant_id, account, asset) IN (${tuples.sql})
+            AND status = 'open' AND fingerprint_suffix IS NOT NULL`,
+        tuples.params,
+      )
+      for (const r of rows) {
+        const k = `${r.tenant_id}\0${r.account}\0${r.asset}`
+        let set = takenFpByBucket.get(k)
+        if (!set) {
+          set = new Set()
+          takenFpByBucket.set(k, set)
+        }
+        set.add(BigInt(r.fingerprint_suffix))
+      }
+    }
+
     const now = this.now()
+    const ids: string[] = []
+    const rowsToInsert = batch.map((n, ordinal) => {
+      let muxedId: bigint | null
+      if (n.muxedId === 'issue') {
+        const ak = `${n.tenantId}\0${n.account}`
+        const currentMax = maxMuxedByAccount.get(ak) ?? 0n
+        muxedId = issueMuxedId(currentMax)
+        maxMuxedByAccount.set(ak, muxedId)
+      } else {
+        muxedId = n.muxedId ?? null
+      }
+      if (muxedId !== null) {
+        const mk = `${n.tenantId}\0${n.account}\0${muxedId.toString()}`
+        if (usedMuxed.has(mk)) {
+          throw new ConstraintError(
+            'expectation_muxed_id_unique',
+            `expectation at index ${ordinal}: muxed id ${muxedId.toString()} is already used on account ${n.account}`,
+          )
+        }
+        usedMuxed.add(mk)
+      }
 
-    let fingerprintSuffix: bigint | null = null
-    if (n.fingerprintSuffix === 'allocate') {
-      await this.lockTenant(`nostro:fingerprint:${this.s}:${n.tenantId}:${n.account}:${n.amount.asset}`)
-      const rows = await this.run<{ fingerprint_suffix: string }>(
-        `SELECT fingerprint_suffix FROM ${this.s}.expectations
-          WHERE tenant_id = ? AND account = ? AND asset = ?
-            AND status = 'open' AND fingerprint_suffix IS NOT NULL
-          ORDER BY fingerprint_suffix`,
-        [n.tenantId, n.account, n.amount.asset],
-      )
-      const taken = new Set(rows.map((r) => BigInt(r.fingerprint_suffix)))
-      let candidate = 1n
-      while (taken.has(candidate)) candidate++
-      fingerprintSuffix = candidate
-    } else if (n.fingerprintSuffix != null) {
-      fingerprintSuffix = n.fingerprintSuffix
-    }
+      let fingerprintSuffix: bigint | null = null
+      if (n.fingerprintSuffix === 'allocate') {
+        const bk = `${n.tenantId}\0${n.account}\0${n.amount.asset}`
+        let taken = takenFpByBucket.get(bk)
+        if (!taken) {
+          taken = new Set()
+          takenFpByBucket.set(bk, taken)
+        }
+        let candidate = 1n
+        while (taken.has(candidate)) candidate++
+        taken.add(candidate)
+        fingerprintSuffix = candidate
+      } else if (n.fingerprintSuffix != null) {
+        fingerprintSuffix = n.fingerprintSuffix
+      }
 
-    const id = this.ids()
-    const savepoint = `nostro_${++this.savepoints}`
-    await this.run(`SAVEPOINT ${savepoint}`)
-    try {
+      const [memoType, memoValue, memoText] = memoColumns(n.memo)
+      const id = this.ids()
+      ids.push(id)
+      return [
+        id,
+        n.tenantId,
+        n.reference,
+        n.account,
+        n.direction ?? 'credit',
+        n.amount.asset,
+        n.amount.decimals,
+        n.amount.raw.toString(),
+        muxedId == null ? null : muxedId.toString(),
+        memoType,
+        memoValue,
+        memoText,
+        JSON.stringify([...(n.payers ?? [])]),
+        n.dueAt ?? null,
+        n.expiresAt ?? null,
+        'open',
+        JSON.stringify(n.metadata ?? {}),
+        fingerprintSuffix == null ? null : fingerprintSuffix.toString(),
+        now,
+        now,
+      ] as const
+    })
+
+    for (const chunk of chunkMysqlRows(rowsToInsert)) {
+      const insert = valuesSql(chunk)
       await this.run(
         `INSERT INTO ${this.s}.expectations (
            id, tenant_id, reference, account, direction, asset, decimals, amount, muxed_id,
            memo_type, memo_value, memo_text, payers, due_at, expires_at, status, metadata,
            fingerprint_suffix, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
-        [
-          id,
-          n.tenantId,
-          n.reference,
-          n.account,
-          n.direction ?? 'credit',
-          n.amount.asset,
-          n.amount.decimals,
-          n.amount.raw.toString(),
-          muxedId == null ? null : muxedId.toString(),
-          memoType,
-          memoValue,
-          memoText,
-          JSON.stringify([...(n.payers ?? [])]),
-          n.dueAt ?? null,
-          n.expiresAt ?? null,
-          JSON.stringify(n.metadata ?? {}),
-          fingerprintSuffix == null ? null : fingerprintSuffix.toString(),
-          now,
-          now,
-        ],
+         ) VALUES ${insert.sql}`,
+        insert.params,
       )
-      for (const normalized of expectationReferenceKeys(n.reference, n.memo)) {
-        await this.run(
-          `INSERT IGNORE INTO ${this.s}.expectation_reference_index (tenant_id, normalized, expectation_id)
-           VALUES (?, ?, ?)`,
-          [n.tenantId, normalized, id],
-        )
-      }
-      await this.run(`RELEASE SAVEPOINT ${savepoint}`)
-    } catch (err) {
-      await this.run(`ROLLBACK TO SAVEPOINT ${savepoint}`)
-      await this.run(`RELEASE SAVEPOINT ${savepoint}`)
-      if (isUniqueViolation(err, 'expectations_reference_unique')) throw taken()
-      if (isUniqueViolation(err, 'expectation_muxed_id_unique') || errorInfo(err).message.includes('muxed id')) {
-        throw new ConstraintError(
-          'expectation_muxed_id_unique',
-          `muxed id ${muxedId!.toString()} is already used on account ${n.account}`,
-        )
-      }
-      if (isUniqueViolation(err, 'expectations_fingerprint')) {
-        throw new ConstraintError('expectation_fingerprint_unique', 'that amount suffix is already used on this account and asset')
-      }
-      throw err
     }
-    const [row] = await this.run<ExpectationRow>(`SELECT * FROM ${this.s}.expectations WHERE id = ?`, [id])
-    const exp = toExpectation(row!)
-    await this.emit(expectationCreated(exp))
-    return exp
+
+    const indexRows: [string, string, string][] = []
+    for (let i = 0; i < batch.length; i++) {
+      const n = batch[i]!
+      const id = ids[i]!
+      for (const normalized of expectationReferenceKeys(n.reference, n.memo)) {
+        indexRows.push([n.tenantId, normalized, id])
+      }
+    }
+    for (const chunk of chunkMysqlRows(indexRows)) {
+      const insert = valuesSql(chunk)
+      await this.run(
+        `INSERT IGNORE INTO ${this.s}.expectation_reference_index (tenant_id, normalized, expectation_id)
+         VALUES ${insert.sql}`,
+        insert.params,
+      )
+    }
+
+    const createdRows: ExpectationRow[] = []
+    for (let i = 0; i < ids.length; i += MAX_MYSQL_BATCH_ROWS) {
+      const chunk = ids.slice(i, i + MAX_MYSQL_BATCH_ROWS)
+      createdRows.push(...await this.run<ExpectationRow>(
+        `SELECT * FROM ${this.s}.expectations WHERE id IN (?) ORDER BY seq`,
+        [chunk],
+      ))
+    }
+    const created = createdRows.map(toExpectation)
+    await this.emitAll(created.map(expectationCreated))
+    return created
+  }
+
+  async insertExpectation(n: NewExpectation): Promise<Expectation> {
+    const [created] = await this.insertExpectations([n])
+    return created!
   }
 
   async cancelExpectation(tenantId: string, id: string, reason: string): Promise<Expectation> {
@@ -1678,12 +1952,13 @@ class MysqlTx extends MysqlReader implements StoreTx {
   }
 }
 
-export class MysqlStore extends MysqlReader implements MigratableStore {
+export class MysqlStore extends MysqlReader implements MigratableStore, LoadableStore, TenantAdminStore {
   private readonly pool: Pool
   private readonly ownsPool: boolean
   private readonly database: string
   private readonly ids: () => string
   private readonly now: () => Date
+  private versionChecked = false
 
   constructor(options: MysqlStoreOptions) {
     if (options.pool === undefined && options.connectionString === undefined) {
@@ -1711,34 +1986,49 @@ export class MysqlStore extends MysqlReader implements MigratableStore {
     this.now = options.now ?? (() => new Date())
   }
 
+
+
+
   async exportGetMark(tenantId: string, destination: string): Promise<string | null> {
-    const [row] = await this.run<{ last_seq: string | null }>(
-      `SELECT last_seq FROM ${this.s}.exports WHERE tenant_id = ? AND destination = ?`,
+    const [row] = await this.run<{ last_seq: string | number | null }>(
+      `SELECT last_seq FROM ${this.s}.export_batches WHERE tenant_id = ? AND destination = ? ORDER BY number DESC LIMIT 1`,
       [tenantId, destination],
     )
-    return row?.last_seq ?? null
+    return row?.last_seq == null ? null : String(row.last_seq)
   }
 
   async exportSetMark(tenantId: string, destination: string, lastSeq: number): Promise<void> {
-    await this.run(
-      `INSERT INTO ${this.s}.exports (tenant_id, destination, last_seq, last_exported_at, control_totals, checksum)
-       VALUES (?, ?, ?, UTC_TIMESTAMP(6), '{}', '')
-       ON DUPLICATE KEY UPDATE last_seq = VALUES(last_seq), last_exported_at = UTC_TIMESTAMP(6)`,
-      [tenantId, destination, lastSeq],
-    )
+    const last = (await this.exportListBatches(tenantId, destination)).at(-1)
+    await this.exportClaimBatch({
+      tenantId, destination, number: last === undefined ? 1 : last.number + 1, format: '',
+      firstSeq: (last?.lastSeq ?? 0) + 1, lastSeq, entityId: null, lineCount: 0, totals: {}, checksum: '',
+    })
   }
 
-  async exportListBatches(tenantId: string): Promise<readonly { readonly destination: string; readonly last_seq: number; readonly last_exported_at: number; readonly control_totals: string; readonly checksum: string }[]> {
-    const rows = await this.run<{ destination: string; last_seq: number; last_exported_at: Date | number; control_totals: string | null; checksum: string }>(
-      `SELECT destination, last_seq, last_exported_at, control_totals, checksum FROM ${this.s}.exports WHERE tenant_id = ?`,
-      [tenantId],
+  async exportClaimBatch(batch: NewExportBatch): Promise<ExportBatch | null> {
+    const now = this.now()
+    // The primary key on (tenant, destination, number) is the compare-and-set.
+    const result = await this.exec(
+      `INSERT IGNORE INTO ${this.s}.export_batches
+         (tenant_id, destination, number, format, first_seq, last_seq, entity_id, line_count, totals, checksum, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [batch.tenantId, batch.destination, batch.number, batch.format, batch.firstSeq, batch.lastSeq,
+        batch.entityId, batch.lineCount, JSON.stringify(batch.totals), batch.checksum, now],
+    )
+    if (result.affectedRows === 0) return null
+    const { tenantId: _tenant, ...rest } = batch
+    return { ...rest, totals: { ...batch.totals }, createdAt: now }
+  }
+
+  async exportListBatches(tenantId: string, destination?: string): Promise<readonly ExportBatch[]> {
+    const rows = await this.run<{ destination: string; number: number; format: string; first_seq: number | string; last_seq: number | string; entity_id: string | null; line_count: number; totals: string; checksum: string; created_at: Date }>(
+      `SELECT * FROM ${this.s}.export_batches WHERE tenant_id = ?${destination === undefined ? '' : ' AND destination = ?'} ORDER BY destination, number`,
+      destination === undefined ? [tenantId] : [tenantId, destination],
     )
     return rows.map((r) => ({
-      destination: r.destination,
-      last_seq: Number(r.last_seq),
-      last_exported_at: Number(r.last_exported_at),
-      control_totals: r.control_totals ?? '{}',
-      checksum: r.checksum,
+      destination: r.destination, number: Number(r.number), format: r.format, firstSeq: Number(r.first_seq),
+      lastSeq: Number(r.last_seq), entityId: r.entity_id, lineCount: Number(r.line_count),
+      totals: JSON.parse(r.totals) as Record<string, string>, checksum: r.checksum, createdAt: new Date(r.created_at),
     }))
   }
 
@@ -1791,18 +2081,46 @@ export class MysqlStore extends MysqlReader implements MigratableStore {
       await conn.query(
         `CREATE TABLE IF NOT EXISTS ${this.s}.migrations (
            version    INT NOT NULL PRIMARY KEY,
+           checksum   VARCHAR(64),
            applied_at ${TIME} NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
          )${ENGINE}`,
       )
-      const [rows] = await conn.query<RowDataPacket[]>(
-        `SELECT COALESCE(MAX(version), 0) AS version FROM ${this.s}.migrations`,
+      const [colRows] = await conn.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'migrations' AND COLUMN_NAME = 'checksum'`,
+        [this.database],
       )
-      const version = Number(rows[0]?.version ?? 0)
+      if (Number(colRows[0]?.n ?? 0) === 0) {
+        await conn.query(`ALTER TABLE ${this.s}.migrations ADD COLUMN checksum VARCHAR(64)`)
+      }
+      const [applied] = await conn.query<RowDataPacket[]>(
+        `SELECT version, checksum FROM ${this.s}.migrations ORDER BY version`,
+      )
+      for (const row of applied) {
+        const v = Number(row.version)
+        if (v > MIGRATIONS.length) {
+          throw new SchemaVersionError(v, MIGRATIONS.length)
+        }
+        const checksum = row.checksum as string | null
+        if (checksum === null) {
+          await conn.query(`UPDATE ${this.s}.migrations SET checksum = ? WHERE version = ?`, [
+            MIGRATION_CHECKSUMS[v - 1]!,
+            v,
+          ])
+        } else if (!isAcceptedMigrationChecksum(v, checksum)) {
+          throw new SchemaChecksumError(v, MIGRATION_CHECKSUMS[v - 1] ?? 'unknown', checksum)
+        }
+      }
+      const version = applied.length === 0 ? 0 : Number(applied[applied.length - 1]!.version)
       for (let v = version + 1; v <= MIGRATIONS.length; v++) {
         for (const statement of MIGRATIONS[v - 1]!(this.s)) await conn.query(statement)
-        await conn.query(`INSERT INTO ${this.s}.migrations (version) VALUES (?)`, [v])
+        await conn.query(`INSERT INTO ${this.s}.migrations (version, checksum) VALUES (?, ?)`, [
+          v,
+          MIGRATION_CHECKSUMS[v - 1]!,
+        ])
       }
       if (version < 5) await this.backfillReferenceIndex(conn)
+      this.versionChecked = true
     } finally {
       if (locked) await conn.query('SELECT RELEASE_LOCK(?)', [lock]).catch(() => undefined)
       conn.release()
@@ -1822,6 +2140,40 @@ export class MysqlStore extends MysqlReader implements MigratableStore {
     return { current: Number(row?.version ?? 0), latest }
   }
 
+  async checkSchema(): Promise<SchemaCheckResult> {
+    const conn = await this.pool.getConnection()
+    const tempDb = `__nostro_check_${randomUUID().replaceAll('-', '').slice(0, 12)}`
+    const tempQuoted = quoteSchema(tempDb)
+    try {
+      const actual = await introspectMysqlSchema(conn, this.database, MIGRATIONS.length)
+      await conn.query(`CREATE DATABASE ${tempQuoted} CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin`)
+      try {
+        await conn.query(`USE ${tempQuoted}`)
+        await conn.query(
+          `CREATE TABLE ${tempQuoted}.migrations (
+             version    INT NOT NULL PRIMARY KEY,
+             checksum   VARCHAR(64),
+             applied_at ${TIME} NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+           )${ENGINE}`,
+        )
+        for (let v = 1; v <= MIGRATIONS.length; v++) {
+          for (const statement of MIGRATIONS[v - 1]!(tempQuoted)) await conn.query(statement)
+          await conn.query(`INSERT INTO ${tempQuoted}.migrations (version, checksum) VALUES (?, ?)`, [
+            v,
+            MIGRATION_CHECKSUMS[v - 1]!,
+          ])
+        }
+        const expected = await introspectMysqlSchema(conn, tempDb, MIGRATIONS.length)
+        return compareSchemaManifest(expected, actual)
+      } finally {
+        await conn.query(`USE ${this.s}`).catch(() => undefined)
+        await conn.query(`DROP DATABASE IF EXISTS ${tempQuoted}`).catch(() => undefined)
+      }
+    } finally {
+      conn.release()
+    }
+  }
+
   async transaction<T>(fn: (tx: StoreTx) => Promise<T>): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       try {
@@ -1834,6 +2186,15 @@ export class MysqlStore extends MysqlReader implements MigratableStore {
   }
 
   private async transactionOnce<T>(fn: (tx: StoreTx) => Promise<T>): Promise<T> {
+    if (!this.versionChecked) {
+      const { current, latest } = await this.schemaVersion()
+      if (current > latest) {
+        throw new SchemaVersionError(current, latest)
+      }
+      if (current === latest) {
+        this.versionChecked = true
+      }
+    }
     const conn = await this.pool.getConnection()
     const tx = new MysqlTx(this.s, conn, this.ids, this.now)
     let broken: Error | undefined
@@ -1857,7 +2218,441 @@ export class MysqlStore extends MysqlReader implements MigratableStore {
     }
   }
 
+  async loadRecords(
+    tenantId: string,
+    records: AsyncIterable<DumpRecord> | Iterable<DumpRecord>,
+  ): Promise<Record<string, number>> {
+    return this.transaction(async (tx) => {
+      const exec = (sql: string, params?: readonly unknown[]) =>
+        (tx as unknown as { run: <R = RowDataPacket[]>(s: string, p?: readonly unknown[]) => Promise<R[]> }).run(sql, params)
+
+      for (const tbl of ['movements', 'expectations', 'exceptions', 'events', 'journal_entries', 'entities', 'watched_accounts', 'cursors']) {
+        const hit = await exec(`SELECT 1 FROM ${this.s}.${tbl} WHERE tenant_id = ? LIMIT 1`, [tenantId])
+        if (hit.length > 0) {
+          throw new Error(`Tenant ${tenantId} already exists and has records; load refuses non-empty tenants.`)
+        }
+      }
+
+      const counts: Record<string, number> = {}
+      const eventSeqMap = new Map<number, number>()
+      const journalSeqMap = new Map<number, number>()
+      const deferredCursors: { network: string; source: string; account: string; value: string }[] = []
+      const deferredAttempts: Extract<DumpRecord, { kind: 'delivery_attempt' }>['data'][] = []
+      const deferredRewinds: Extract<DumpRecord, { kind: 'rewind' }>['data'][] = []
+      const deferredBatches: Extract<DumpRecord, { kind: 'export_batch' }>['data'][] = []
+      let deferredPruneThrough: number | null = null
+
+      for await (const rec of records) {
+        counts[rec.kind] = (counts[rec.kind] ?? 0) + 1
+        switch (rec.kind) {
+          case 'entity':
+            await exec(`INSERT INTO ${this.s}.entities (id, tenant_id, name, created_at) VALUES (?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.name, rec.data.createdAt,
+            ])
+            break
+          case 'account_entity':
+            await exec(`INSERT INTO ${this.s}.account_entities (tenant_id, network, account, entity_id, created_at) VALUES (?, ?, ?, ?, ?)`, [
+              tenantId, rec.data.network, rec.data.account, rec.data.entityId, rec.data.createdAt,
+            ])
+            break
+          case 'account_opening':
+            await exec(`INSERT INTO ${this.s}.account_openings (id, tenant_id, network, account, asset, decimals, amount, effective_at, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.network, rec.data.account, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), rec.data.effectiveAt, rec.data.note, rec.data.createdAt,
+            ])
+            break
+          case 'watched_account':
+            await exec(`INSERT INTO ${this.s}.watched_accounts (tenant_id, account, source, added_at) VALUES (?, ?, ?, ?)`, [
+              tenantId, rec.data.account, rec.data.source, rec.data.addedAt,
+            ])
+            break
+          case 'sync_state':
+            await exec(`INSERT INTO ${this.s}.sync_state (tenant_id, network, source, account, cursor, last_attempt_at, last_success_at, caught_up, last_error, last_error_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              tenantId, rec.data.network, rec.data.source, rec.data.account, rec.data.cursor, rec.data.lastAttemptAt, rec.data.lastSuccessAt, rec.data.caughtUp ? 1 : 0, rec.data.lastError, rec.data.lastErrorAt,
+            ])
+            break
+          case 'schedule': {
+            const [mt, mv, mb] = memoColumns(rec.data.memo)
+            await exec(`INSERT INTO ${this.s}.schedules (id, tenant_id, reference_pattern, account, direction, asset, decimals, amount, memo_type, memo_value, memo_text, payers, cadence, start_at, end_at, ended_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.referencePattern, rec.data.account, rec.data.direction, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), mt, mv, mb, JSON.stringify(rec.data.payers), JSON.stringify(rec.data.cadence), rec.data.startAt, rec.data.endAt, rec.data.endedAt, rec.data.createdAt, rec.data.updatedAt,
+            ])
+            break
+          }
+          case 'expectation': {
+            const [mt, mv, mb] = memoColumns(rec.data.memo)
+            await exec(`INSERT INTO ${this.s}.expectations (id, tenant_id, reference, account, direction, asset, decimals, amount, muxed_id, memo_type, memo_value, memo_text, payers, due_at, expires_at, status, cancel_reason, metadata, fingerprint_suffix, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.reference, rec.data.account, rec.data.direction, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), rec.data.muxedId == null ? null : rec.data.muxedId.toString(), mt, mv, mb, JSON.stringify(rec.data.payers), rec.data.dueAt, rec.data.expiresAt, rec.data.status, rec.data.cancelReason, JSON.stringify(rec.data.metadata), rec.data.fingerprintSuffix == null ? null : rec.data.fingerprintSuffix.toString(), rec.data.createdAt, rec.data.updatedAt,
+            ])
+            for (const normalized of expectationReferenceKeys(rec.data.reference, rec.data.memo)) {
+              await exec(`INSERT IGNORE INTO ${this.s}.expectation_reference_index (tenant_id, normalized, expectation_id) VALUES (?, ?, ?)`, [
+                tenantId, normalized, rec.data.id,
+              ])
+            }
+            break
+          }
+          case 'movement': {
+            const [mt, mv, mb] = memoColumns(rec.data.memo)
+            await exec(`INSERT INTO ${this.s}.movements (id, tenant_id, network, source, external_id, revision, account, entity_id, direction, kind, asset, decimals, amount, counterparty, muxed_id, memo_type, memo_value, memo_text, ledger, tx_hash, operation_id, occurred_at, enrichment, disposition, ignored_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.network, rec.data.source, rec.data.externalId, rec.data.revision, rec.data.account, rec.data.entityId, rec.data.direction, rec.data.kind, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), rec.data.counterparty, rec.data.muxedId == null ? null : rec.data.muxedId.toString(), mt, mv, mb, rec.data.ledger, rec.data.txHash, rec.data.operationId, rec.data.occurredAt, rec.data.enrichment, rec.data.disposition, rec.data.ignoredReason, rec.data.createdAt,
+            ])
+            break
+          }
+          case 'allocation':
+            await exec(`INSERT INTO ${this.s}.allocations (id, tenant_id, movement_id, expectation_id, asset, decimals, amount, strategy, score, decision, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.movementId, rec.data.expectationId, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), rec.data.strategy, rec.data.score, rec.data.decision == null ? null : JSON.stringify(rec.data.decision), rec.data.createdAt,
+            ])
+            break
+          case 'exception':
+            await exec(`INSERT INTO ${this.s}.exceptions (id, tenant_id, code, status, movement_id, expectation_id, account, asset, decimals, amount, detail, evidence, opened_at, resolved_at, resolution_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.code, rec.data.status, rec.data.movementId, rec.data.expectationId, rec.data.account, rec.data.amount?.asset ?? null, rec.data.amount?.decimals ?? null, rec.data.amount?.raw.toString() ?? null, rec.data.detail, JSON.stringify(rec.data.evidence), rec.data.openedAt, rec.data.resolvedAt, rec.data.resolutionNote,
+            ])
+            break
+          case 'decision':
+            await exec(`INSERT INTO ${this.s}.decisions (tenant_id, movement_id, decided_at, snapshot) VALUES (?, ?, ?, ?)`, [
+              tenantId, rec.data.movementId, rec.data.decidedAt, JSON.stringify(rec.data.snapshot),
+            ])
+            break
+          case 'internal_transfer_link':
+            await exec(`INSERT INTO ${this.s}.internal_transfer_links (id, tenant_id, network, tx_hash, credit_movement_id, debit_movement_id, same_entity, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.network, rec.data.txHash, rec.data.movementIds[0], rec.data.movementIds[1], rec.data.sameEntity ? 1 : 0, rec.data.createdAt,
+            ])
+            break
+          case 'refund_link':
+            await exec(`INSERT INTO ${this.s}.refund_links (id, tenant_id, credit_movement_id, refund_movement_id, asset, decimals, amount, residual_amount, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.creditMovementId, rec.data.refundMovementId, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), rec.data.residualAmount.raw.toString(), rec.data.createdAt,
+            ])
+            break
+          case 'movement_valuation':
+            await exec(`INSERT INTO ${this.s}.movement_valuations (id, tenant_id, movement_id, base_asset, base_decimals, base_amount, rate, rate_source, valued_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.movementId, rec.data.baseAsset, rec.data.baseAmount.decimals, rec.data.baseAmount.raw.toString(), rec.data.rate, rec.data.rateSource, rec.data.valuedAt, rec.data.createdAt,
+            ])
+            break
+          case 'journal_period':
+            await exec(`INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, created_at) VALUES (?, 'close', ?, ?, NULL, ?)`, [
+              tenantId, rec.data.closedThrough, rec.data.note, rec.data.closedAt,
+            ])
+            break
+          case 'journal_entry': {
+            await exec(`INSERT INTO ${this.s}.journal_entries (id, tenant_id, movement_id, posting_no, kind, effective_at, posted_at, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.movementId, rec.data.postingNo, rec.data.kind, rec.data.effectiveAt, rec.data.postedAt, rec.data.description,
+            ])
+            const rows = await exec<{ seq: number }>(`SELECT seq FROM ${this.s}.journal_entries WHERE id = ?`, [rec.data.id])
+            journalSeqMap.set(rec.data.seq, Number(rows[0]!.seq))
+            for (let idx = 0; idx < rec.data.lines.length; idx++) {
+              const line = rec.data.lines[idx]!
+              await exec(`INSERT INTO ${this.s}.journal_lines (entry_id, line_no, tenant_id, account, entity_id, role, side, asset, decimals, amount, expectation_id, exception_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+                rec.data.id, idx + 1, tenantId, line.account, line.entityId ?? null, line.role, line.side, line.amount.asset, line.amount.decimals, line.amount.raw.toString(), line.expectationId, line.exceptionId,
+              ])
+            }
+            break
+          }
+          case 'export_batch':
+            deferredBatches.push(rec.data)
+            break
+          case 'accrual_mode':
+            await exec(`INSERT INTO ${this.s}.accrual_modes (tenant_id, enabled, updated_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE enabled = VALUES(enabled), updated_at = VALUES(updated_at)`, [
+              tenantId, rec.data.enabled ? 1 : 0, this.now(),
+            ])
+            break
+          case 'event': {
+            await exec(`INSERT INTO ${this.s}.events (id, tenant_id, type, subject_id, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.type, rec.data.subjectId, JSON.stringify(rec.data.payload), rec.data.createdAt,
+            ])
+            const rows = await exec<{ seq: number }>(`SELECT seq FROM ${this.s}.events WHERE id = ?`, [rec.data.id])
+            eventSeqMap.set(rec.data.seq, Number(rows[0]!.seq))
+            break
+          }
+          case 'event_prune_state':
+            deferredPruneThrough = rec.data.prunedThrough
+            break
+          case 'cursor':
+            deferredCursors.push(rec.data)
+            break
+          case 'delivery_attempt':
+            deferredAttempts.push(rec.data)
+            break
+          case 'rewind':
+            deferredRewinds.push(rec.data)
+            break
+        }
+      }
+
+      const mapEventSeq = (oldSeq: number): number => {
+        if (oldSeq === 0) return 0
+        const mapped = eventSeqMap.get(oldSeq)
+        if (mapped !== undefined) return mapped
+        let best = 0
+        for (const [o, n] of eventSeqMap) {
+          if (o <= oldSeq) best = n
+        }
+        return best
+      }
+
+      if (deferredPruneThrough !== null) {
+        await exec(`INSERT INTO ${this.s}.event_prune_state (tenant_id, pruned_through) VALUES (?, ?) ON DUPLICATE KEY UPDATE pruned_through = VALUES(pruned_through)`, [
+          tenantId, mapEventSeq(deferredPruneThrough),
+        ])
+      }
+      for (const c of deferredCursors) {
+        const val = c.network === 'event' && c.source === 'webhook'
+          ? String(mapEventSeq(Number(c.value)))
+          : c.value
+        await exec(`INSERT INTO ${this.s}.cursors (tenant_id, network, source, account, \`cursor\`, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE \`cursor\` = VALUES(\`cursor\`)`, [
+          tenantId, c.network, c.source, c.account, val, this.now(),
+        ])
+      }
+      for (const a of deferredAttempts) {
+        await exec(`INSERT INTO ${this.s}.webhook_delivery_attempts (id, tenant_id, consumer, event_id, event_seq, at, http_status, error, duration_ms, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+          a.id, tenantId, a.consumer, a.eventId, mapEventSeq(a.eventSeq), a.at, a.httpStatus, a.error, a.durationMs, a.outcome,
+        ])
+      }
+      for (const r of deferredRewinds) {
+        await exec(`INSERT INTO ${this.s}.webhook_rewinds (id, tenant_id, consumer, from_seq, to_seq, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
+          r.id, tenantId, r.consumer, mapEventSeq(r.fromSeq), mapEventSeq(r.toSeq), r.actor, r.at,
+        ])
+      }
+      for (const b of deferredBatches) {
+        await exec(`INSERT INTO ${this.s}.export_batches (tenant_id, destination, number, format, first_seq, last_seq, entity_id, line_count, totals, checksum, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+          tenantId, b.destination, b.number, b.format, journalSeqMap.get(b.firstSeq) ?? b.firstSeq, journalSeqMap.get(b.lastSeq) ?? b.lastSeq, b.entityId, b.lineCount, JSON.stringify(b.totals), b.checksum, b.createdAt,
+        ])
+      }
+
+      await verifyLoadedMovements(tx, tenantId)
+      return counts
+    })
+  }
+
+  async listTenants(): Promise<TenantSummary[]> {
+    const s = this.s
+    const rows = await this.run<{
+      tenant_id: string
+      movements: string | number
+      journal_entries: string | number
+      open_exceptions: string | number
+      first_at: Date | string | null
+      last_at: Date | string | null
+    }>(`
+      SELECT
+        tenant_id,
+        SUM(movements) AS movements,
+        SUM(journal_entries) AS journal_entries,
+        SUM(open_exceptions) AS open_exceptions,
+        MIN(first_at) AS first_at,
+        MAX(last_at) AS last_at
+      FROM (
+        SELECT tenant_id, COUNT(*) AS movements, 0 AS journal_entries, 0 AS open_exceptions, MIN(created_at) AS first_at, MAX(created_at) AS last_at FROM ${s}.movements GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, COUNT(*), 0, MIN(posted_at), MAX(posted_at) FROM ${s}.journal_entries GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END), MIN(opened_at), MAX(COALESCE(resolved_at, opened_at)) FROM ${s}.exceptions GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(updated_at) FROM ${s}.expectations GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.allocations GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(decided_at), MAX(decided_at) FROM ${s}.decisions GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.events GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(updated_at) FROM ${s}.schedules GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.journal_period_actions GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.refund_links GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.internal_transfer_links GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(valued_at), MAX(valued_at) FROM ${s}.movement_valuations GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.account_openings GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.entities GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.account_entities GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.api_keys GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(added_at), MAX(added_at) FROM ${s}.watched_accounts GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(last_attempt_at), MAX(last_attempt_at) FROM ${s}.sync_state GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(attempt_at), MAX(attempt_at) FROM ${s}.webhook_delivery_attempts GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(at), MAX(at) FROM ${s}.webhook_rewinds GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(created_at), MAX(created_at) FROM ${s}.export_batches GROUP BY tenant_id
+        UNION ALL SELECT tenant_id, 0, 0, 0, MIN(last_exported_at), MAX(last_exported_at) FROM ${s}.exports GROUP BY tenant_id
+        UNION ALL SELECT DISTINCT tenant_id, 0, 0, 0, NULL, NULL FROM ${s}.cursors
+        UNION ALL SELECT DISTINCT tenant_id, 0, 0, 0, NULL, NULL FROM ${s}.expectation_reference_index
+        UNION ALL SELECT DISTINCT tenant_id, 0, 0, 0, NULL, NULL FROM ${s}.accrual_modes
+        UNION ALL SELECT DISTINCT tenant_id, 0, 0, 0, NULL, NULL FROM ${s}.event_prune_state
+      ) t
+      GROUP BY tenant_id
+      ORDER BY tenant_id
+    `)
+    const toDateOrNull = (v: Date | string | null): Date | null => (v === null ? null : v instanceof Date ? v : new Date(v))
+    return rows.map((r) => ({
+      tenantId: String(r.tenant_id),
+      movements: Number(r.movements),
+      journalEntries: Number(r.journal_entries),
+      openExceptions: Number(r.open_exceptions),
+      firstActivity: toDateOrNull(r.first_at),
+      lastActivity: toDateOrNull(r.last_at),
+    }))
+  }
+
+  async removeTenant(input: RemoveTenantInput): Promise<TenantRemovalRecord> {
+    validateRemoveTenantInput(input)
+    const { tenantId, actor, reason, dryRun } = input
+    const conn = await this.pool.getConnection()
+    let broken: Error | undefined
+    try {
+      await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      await conn.query('START TRANSACTION')
+      if (!dryRun) {
+        const lockKeys = [
+          `nostro:events:${this.s}:${tenantId}`,
+          `nostro:journal-period:${this.s}:${tenantId}`,
+        ]
+        for (const k of lockKeys) {
+          await conn.query(`INSERT IGNORE INTO ${this.s}.event_locks (lock_key) VALUES (?)`, [k])
+          await conn.query(`SELECT lock_key FROM ${this.s}.event_locks WHERE lock_key = ? FOR UPDATE`, [k])
+        }
+      }
+
+      const [watchedRows] = await conn.query<RowDataPacket[]>(
+        `SELECT account FROM ${this.s}.watched_accounts WHERE tenant_id = ? ORDER BY account`,
+        [tenantId],
+      )
+      const [activeKeyRows] = await conn.query<RowDataPacket[]>(
+        `SELECT id, label FROM ${this.s}.api_keys WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY id`,
+        [tenantId],
+      )
+      const blockers = {
+        watchedAccounts: watchedRows.map((r) => String(r.account)),
+        activeApiKeys: activeKeyRows.map((r) => ({ id: String(r.id), label: String(r.label) })),
+      }
+
+      const counts: Record<string, number> = {}
+      if (dryRun) {
+        for (const table of TENANT_DELETE_ORDER) {
+          const [rows] = await conn.query<RowDataPacket[]>(
+            `SELECT COUNT(*) AS n FROM ${this.s}.${table} WHERE tenant_id = ?`,
+            [tenantId],
+          )
+          counts[table] = Number(rows[0]!.n)
+        }
+        await conn.query('COMMIT')
+        return {
+          id: this.ids(),
+          tenantId,
+          removedAt: this.now(),
+          actor,
+          reason,
+          counts,
+          blockers,
+        }
+      }
+
+      assertNoRemovalBlockers(tenantId, blockers)
+
+      await conn.query('SET @nostro_tenant_removal = ?', [tenantId])
+      try {
+        for (const table of TENANT_DELETE_ORDER) {
+          const [res] = await conn.query<ResultSetHeader>(
+            `DELETE FROM ${this.s}.${table} WHERE tenant_id = ?`,
+            [tenantId],
+          )
+          counts[table] = res.affectedRows
+        }
+      } finally {
+        await conn.query('SET @nostro_tenant_removal = NULL').catch(() => undefined)
+      }
+
+      const id = this.ids()
+      const removedAt = this.now()
+      await conn.query(
+        `INSERT INTO ${this.s}.tenant_removals (id, removed_tenant_id, removed_at, actor, reason, row_counts)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [id, tenantId, removedAt, actor, reason, JSON.stringify(counts)],
+      )
+      await conn.query('COMMIT')
+      return { id, tenantId, removedAt, actor, reason, counts }
+    } catch (err) {
+      await conn.query('ROLLBACK').catch((rollbackError: unknown) => {
+        broken = rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError))
+      })
+      throw err
+    } finally {
+      if (broken === undefined) conn.release()
+      else conn.destroy()
+    }
+  }
+
   async close(): Promise<void> {
     if (this.ownsPool) await this.pool.end()
   }
+}
+
+const normalizeMysqlSql = (db: string, sql: string): string =>
+  sql.replaceAll(`\`${db}\`.`, '').replaceAll(`${db}.`, '').replace(/\s+/g, ' ').trim()
+
+/** Introspect a MySQL database into a canonical SchemaManifest. */
+export async function introspectMysqlSchema(
+  conn: PoolConnection,
+  database: string,
+  version = MIGRATIONS.length,
+): Promise<SchemaManifest> {
+  const [tableRows] = await conn.query<RowDataPacket[]>(
+    `SELECT TABLE_NAME AS table_name FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'
+      ORDER BY TABLE_NAME`,
+    [database],
+  )
+  const [colRows] = await conn.query<RowDataPacket[]>(
+    `SELECT TABLE_NAME AS table_name, COLUMN_NAME AS column_name, COLUMN_TYPE AS column_type, IS_NULLABLE AS is_nullable
+       FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = ?
+      ORDER BY TABLE_NAME, ORDINAL_POSITION`,
+    [database],
+  )
+  const [idxRows] = await conn.query<RowDataPacket[]>(
+    `SELECT TABLE_NAME AS table_name, INDEX_NAME AS index_name, NON_UNIQUE AS non_unique,
+            GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ',') AS cols
+       FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = ?
+      GROUP BY TABLE_NAME, INDEX_NAME, NON_UNIQUE
+      ORDER BY TABLE_NAME, INDEX_NAME`,
+    [database],
+  )
+  const [conRows] = await conn.query<RowDataPacket[]>(
+    `SELECT tc.TABLE_NAME AS table_name, tc.CONSTRAINT_NAME AS constraint_name, tc.CONSTRAINT_TYPE AS constraint_type,
+            COALESCE(cc.CHECK_CLAUSE, '') AS check_clause
+       FROM information_schema.TABLE_CONSTRAINTS tc
+       LEFT JOIN information_schema.CHECK_CONSTRAINTS cc
+         ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+      WHERE tc.TABLE_SCHEMA = ?
+      ORDER BY tc.TABLE_NAME, tc.CONSTRAINT_NAME`,
+    [database],
+  )
+  const [trgRows] = await conn.query<RowDataPacket[]>(
+    `SELECT EVENT_OBJECT_TABLE AS table_name, TRIGGER_NAME AS trigger_name, ACTION_TIMING AS action_timing,
+            EVENT_MANIPULATION AS event_manipulation, ACTION_STATEMENT AS action_statement
+       FROM information_schema.TRIGGERS
+      WHERE TRIGGER_SCHEMA = ?
+      ORDER BY EVENT_OBJECT_TABLE, TRIGGER_NAME`,
+    [database],
+  )
+
+  const tables: Record<string, SchemaTableManifest> = {}
+  for (const t of tableRows) {
+    const name = String(t.table_name)
+    const columns: Record<string, { type: string; nullable: boolean }> = {}
+    for (const c of colRows) {
+      if (String(c.table_name) !== name) continue
+      columns[String(c.column_name)] = {
+        type: String(c.column_type),
+        nullable: String(c.is_nullable) === 'YES',
+      }
+    }
+    const indexes: Record<string, string> = {}
+    for (const i of idxRows) {
+      if (String(i.table_name) !== name) continue
+      indexes[String(i.index_name)] = `${Number(i.non_unique) === 0 ? 'UNIQUE' : 'INDEX'} (${String(i.cols)})`
+    }
+    const constraints: Record<string, string> = {}
+    for (const con of conRows) {
+      if (String(con.table_name) !== name) continue
+      const cname = String(con.constraint_name)
+      const ctype = String(con.constraint_type)
+      const clause = String(con.check_clause ?? '')
+      constraints[cname] = clause !== '' ? `${ctype}: ${normalizeMysqlSql(database, clause)}` : ctype
+    }
+    const triggers: Record<string, string> = {}
+    for (const trg of trgRows) {
+      if (String(trg.table_name) !== name) continue
+      triggers[String(trg.trigger_name)] = `${String(trg.action_timing)} ${String(trg.event_manipulation)}: ${normalizeMysqlSql(database, String(trg.action_statement))}`
+    }
+    tables[name] = { columns, indexes, constraints, triggers }
+  }
+  return { version, tables }
 }

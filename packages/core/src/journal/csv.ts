@@ -88,6 +88,54 @@ export async function* journalEntries(options: JournalCsvOptions, includeBeforeF
   }
 }
 
+function selected(entry: JournalEntry, options: JournalCsvOptions): boolean {
+  if (options.afterSeq !== undefined && entry.seq <= options.afterSeq) return false
+  if (options.from !== undefined && entry.effectiveAt < options.from) return false
+  if (options.to !== undefined && entry.effectiveAt >= options.to) return false
+  if (options.entityId !== undefined && !entry.lines.some((line) => (line.entityId ?? null) === options.entityId)) return false
+  return true
+}
+
+/**
+ * The entries an export writes. Without `decimals` these are the stored
+ * entries. With it, every entry up to `throughSeq` is read in `seq` order,
+ * whatever its date or entity, and rounded before the filters apply, so an
+ * entry has one rounded form in every export. Memory grows with the number of
+ * accounts, not entries.
+ */
+export async function* journalExportEntries(options: JournalCsvOptions): AsyncGenerator<JournalEntry> {
+  if (options.decimals === undefined) {
+    yield* journalEntries(options)
+    return
+  }
+  const rounder = new JournalRounder(options.decimals)
+  const { store, tenantId } = options
+  const pageSize = options.pageSize ?? 500
+  let afterSeq: number | undefined
+  for (;;) {
+    const page = await store.listJournalEntries({ tenantId, limit: pageSize, ...(afterSeq === undefined ? {} : { afterSeq }) })
+    for (const original of page) {
+      if (options.throughSeq !== undefined && original.seq > options.throughSeq) return
+      const entry = rounder.round(original)
+      if (selected(original, options)) yield entry
+    }
+    if (page.length < pageSize) return
+    afterSeq = page[page.length - 1]!.seq
+  }
+}
+
+async function* chunks(entries: AsyncGenerator<JournalEntry>, size: number): AsyncGenerator<JournalEntry[]> {
+  let chunk: JournalEntry[] = []
+  for await (const entry of entries) {
+    chunk.push(entry)
+    if (chunk.length >= size) {
+      yield chunk
+      chunk = []
+    }
+  }
+  if (chunk.length > 0) yield chunk
+}
+
 /** The CSV, header first, a row at a time; suitable for streaming large ledgers. */
 export async function* journalCsvRows(options: JournalCsvOptions): AsyncGenerator<string> {
   const { store, tenantId } = options
@@ -95,11 +143,7 @@ export async function* journalCsvRows(options: JournalCsvOptions): AsyncGenerato
   const allColumns = [...JOURNAL_CSV_COLUMNS, ...dimColumnNames]
   yield journalCsvRow(allColumns.map((c) => c))
 
-  const rounder = options.decimals === undefined ? null : new JournalRounder(options.decimals)
-
-  for await (const originalPage of journalEntryPages(options, rounder !== null)) {
-    const page = originalPage.filter((entry) => options.throughSeq === undefined || entry.seq <= options.throughSeq)
-    if (page.length === 0) return
+  for await (const page of chunks(journalExportEntries(options), options.pageSize ?? 500)) {
     const movementIds = [...new Set(page.flatMap((entry) => entry.movementId === null ? [] : [entry.movementId]))]
     const expectationIds = [...new Set(page.flatMap((entry) => entry.lines.flatMap((line) => line.expectationId === null ? [] : [line.expectationId])))]
     const exceptionIds = [...new Set(page.flatMap((entry) => entry.lines.flatMap((line) => line.exceptionId === null ? [] : [line.exceptionId])))]
@@ -114,10 +158,7 @@ export async function* journalCsvRows(options: JournalCsvOptions): AsyncGenerato
     const valuations = new Map(await Promise.all(movementIds.map(async (id) => [id, (await store.getValuation(tenantId, id))?.value.toString() ?? null] as const)))
     const expectationMetadatas = new Map(expectations.map((expectation) => [expectation.id, expectation.metadata]))
 
-    for (const original of page) {
-      const entry = rounder === null ? original : rounder.round(original)
-      if (options.afterSeq !== undefined && original.seq <= options.afterSeq) continue
-      if (rounder !== null && options.from !== undefined && original.effectiveAt < options.from) continue
+    for (const entry of page) {
       for (const [i, line] of entry.lines.entries()) {
         if (options.entityId !== undefined && line.entityId !== options.entityId) continue
         const expectationId = line.expectationId ?? null

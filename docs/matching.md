@@ -20,6 +20,15 @@ randomness, and every decision records its reasons as evidence.
 5. **A confident match can still be refused** (see below).
 6. **Otherwise allocate** `min(amount, remaining)`. Anything left over is an overpayment.
 
+## What a round reads, and when
+
+A `reconcile()` call maintains an in-memory view of open and partially paid expectations per `(account, direction)`:
+
+1. **Initial load:** On the first movement for an `(account, direction)` pair, `reconcile()` loads its `open` and `partially_paid` expectations once and computes what is still owed on each via `sumAllocations({ tenantId, expectationIds })` in the database.
+2. **Incremental refresh:** At the start of each subsequent movement's transaction, it reads the events written since the last `seq` it observed (`listEvents({ tenantId, afterSeq })`) and reloads only the expectations named by expectation events (`expectation.created`, `expectation.amended`, `expectation.partially_paid`, `expectation.settled`, `expectation.cancelled`). If the event history since that `seq` was pruned, it discards the view and reloads from scratch.
+3. **Settled invoice lookups:** Movements carrying a muxed id, id memo, or text memo still check `listExpectations({ tenantId, muxedId })` and `getExpectationsByNormalizedReference()` so settled expectations are caught as `DUPLICATE_PAYMENT`.
+4. **Concurrency safety:** `allocate()` still locks and checks the expectation in the database. If it refuses because another worker changed the expectation concurrently, `reconcile()` invalidates its view and retries the movement once from fresh reads.
+
 ## Strategies
 
 | Strategy | Family | Score | Fires when | False-positive risk |

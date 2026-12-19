@@ -81,7 +81,7 @@ describe('journal import formats', () => {
     expect(partial).toEqual([])
 
     await expect(
-      collect(journalXeroRows({ store, tenantId: T, accountMap: { 'assets:stellar:testnet:wallet': 'Bank' } })),
+      collect(journalXeroRows({ store, tenantId: T, asset: USDC, accountMap: { 'assets:stellar:testnet:wallet': 'Bank' } })),
     ).rejects.toThrow('No Xero account mapping')
   })
 
