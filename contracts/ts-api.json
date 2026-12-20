@@ -1152,6 +1152,13 @@
                 "kind": [
                   "function"
                 ],
+                "name": "classify",
+                "type": "(movement: Movement) => keyof Omit<MatchingBucket, \"payments\">"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
                 "name": "closeException",
                 "type": "(options: CloseOptions) => Promise<ExceptionRecord>"
               },
@@ -2805,6 +2812,34 @@
                 ],
                 "name": "MapPriceSource",
                 "type": "typeof MapPriceSource"
+              },
+              {
+                "declaration": "export interface MatchingBucket { payments: number; automatic: number; manual: number; ignored: number; open: number; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "MatchingBucket"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
+                "name": "matchingReport",
+                "type": "(params: MatchingReportParams) => Promise<MatchingReport>"
+              },
+              {
+                "declaration": "export interface MatchingReport { readonly tenantId: string; readonly from: Date | null; readonly to: Date | null; /** Keyed by `direction:asset`; counts are never summed across assets. */ readonly buckets: Readonly<Record<string, MatchingBucket>>; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "MatchingReport"
+              },
+              {
+                "declaration": "export interface MatchingReportParams { readonly store: Store; readonly tenantId: string; readonly from?: Date; readonly to?: Date; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "MatchingReportParams"
               },
               {
                 "declaration": "export interface MatchStrategy { readonly name: string; readonly family: SignalFamily; /** * Evidence that `movement` settles `candidate`, or `null` for none. `all` * is every candidate under consideration, for strategies whose confidence * depends on uniqueness. */ evaluate(movement: Movement, candidate: Candidate, all: readonly Candidate[]): Signal | null; }",
