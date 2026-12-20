@@ -669,6 +669,50 @@
       "usage": "<file|-> [options]"
     },
     {
+      "name": "import-history",
+      "options": {
+        "account": {
+          "multiple": true,
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "horizon": {
+          "type": "string"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "network": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Import pre-Horizon token transfers from a Hubble JSON Lines export",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "--account <G...> --file <export.jsonl> [options]"
+    },
+    {
       "name": "journal",
       "options": {
         "api": {

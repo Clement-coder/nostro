@@ -2324,6 +2324,20 @@
               },
               {
                 "kind": [
+                  "class"
+                ],
+                "name": "HubbleHistoryRowError",
+                "type": "typeof HubbleHistoryRowError"
+              },
+              {
+                "declaration": "export interface HubbleTransferRow { readonly transaction_hash: unknown; readonly transaction_id?: unknown; readonly operation_id: unknown; readonly event_topic: unknown; readonly from: unknown; readonly to: unknown; readonly to_muxed?: unknown; readonly to_muxed_id?: unknown; readonly asset_type: unknown; readonly asset_code?: unknown; readonly asset_issuer?: unknown; readonly amount_raw: unknown; /** Deprecated Hubble display amount; deliberately ignored. */ readonly amount?: unknown; readonly ledger_sequence: unknown; readonly closed_at: unknown; readonly memo_type?: unknown; readonly memo?: unknown; readonly contract_id?: unknown; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "HubbleTransferRow"
+              },
+              {
+                "kind": [
                   "function"
                 ],
                 "name": "ignoreMovement",
@@ -2335,6 +2349,27 @@
                   "interface"
                 ],
                 "name": "IgnoreOptions"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
+                "name": "importHistory",
+                "type": "(options: ImportHistoryOptions) => Promise<ImportHistoryReport>"
+              },
+              {
+                "declaration": "export interface ImportHistoryOptions { readonly store: Store; readonly tenantId: string; readonly network: string; readonly account: string; readonly rows: AsyncIterable<HubbleTransferRow>; /** Map the 1-based non-header row index to a source file line, when available. */ readonly lineNumber?: (rowNumber: number) => number; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "ImportHistoryOptions"
+              },
+              {
+                "declaration": "export interface ImportHistoryReport { readonly imported: number; readonly duplicates: number; readonly skippedAfterHorizon: number; readonly skippedContracts: number; readonly skippedUnrelated: number; readonly firstHorizonLedger: number | null; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "ImportHistoryReport"
               },
               {
                 "kind": [
