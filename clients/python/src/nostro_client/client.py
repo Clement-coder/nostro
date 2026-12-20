@@ -508,6 +508,12 @@ class Client:
         """POST /v1/exceptions/resolve -- decide many exceptions at once."""
         return self._request("POST", "/v1/exceptions/resolve", body={"mode": mode, "decisions": decisions})
 
+    def reverse_allocation(self, id: str, *, reason: str) -> dict[str, Any]:
+        """POST /v1/allocations/{id}/reverse -- undo a live allocation for manual review."""
+        return self._request(
+            "POST", f"/v1/allocations/{urllib.parse.quote(id, safe='')}/reverse", body={"reason": reason}
+        )
+
     # ---- events and rounds -------------------------------------------------
 
     def list_events_page(self, *, after: int | None = None, limit: int | None = None) -> dict[str, Any]:

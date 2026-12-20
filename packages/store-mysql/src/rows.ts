@@ -208,6 +208,8 @@ export function toRewind(r: RewindRow): Rewind {
 }
 
 export interface ExpectationRow {
+  schedule_id: string | null
+  schedule_period: string | null
   id: string
   tenant_id: string
   seq: string
@@ -333,6 +335,8 @@ export function toExpectation(r: ExpectationRow): Expectation {
     expiresAt: r.expires_at,
     status: r.status,
     cancelReason: r.cancel_reason,
+    scheduleId: r.schedule_id as string | null,
+    schedulePeriod: r.schedule_period as string | null,
     metadata: Object.freeze(JSON.parse(r.metadata) as Record<string, string>),
     fingerprintSuffix: r.fingerprint_suffix === null ? null : BigInt(r.fingerprint_suffix),
     createdAt: r.created_at,
@@ -473,6 +477,9 @@ export function toDecisionRecord(r: DecisionRow): DecisionRecord {
 }
 
 export interface ScheduleRow {
+  due_after_days: number
+  expires_after_days: number | null
+  generated_through: Date | null
   id: string
   tenant_id: string
   reference_pattern: string
@@ -497,6 +504,9 @@ export function toSchedule(r: ScheduleRow): Schedule {
   return Object.freeze({
     id: r.id,
     tenantId: r.tenant_id,
+    dueAfterDays: r.due_after_days as number,
+    expiresAfterDays: r.expires_after_days as number | null,
+    generatedThrough: r.generated_through,
     referencePattern: r.reference_pattern,
     account: r.account,
     direction: r.direction,

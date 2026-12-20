@@ -20,6 +20,15 @@ randomness, and every decision records its reasons as evidence.
 5. **A confident match can still be refused** (see below).
 6. **Otherwise allocate** `min(amount, remaining)`. Anything left over is an overpayment.
 
+## What a round reads, and when
+
+A `reconcile()` call maintains an in-memory view of open and partially paid expectations per `(account, direction)`:
+
+1. **Initial load:** On the first movement for an `(account, direction)` pair, `reconcile()` loads its `open` and `partially_paid` expectations once and computes what is still owed on each via `sumAllocations({ tenantId, expectationIds })` in the database.
+2. **Incremental refresh:** At the start of each subsequent movement's transaction, it reads the events written since the last `seq` it observed (`listEvents({ tenantId, afterSeq })`) and reloads only the expectations named by expectation events (`expectation.created`, `expectation.amended`, `expectation.partially_paid`, `expectation.settled`, `expectation.cancelled`). If the event history since that `seq` was pruned, it discards the view and reloads from scratch.
+3. **Settled invoice lookups:** Movements carrying a muxed id, id memo, or text memo still check `listExpectations({ tenantId, muxedId })` and `getExpectationsByNormalizedReference()` so settled expectations are caught as `DUPLICATE_PAYMENT`.
+4. **Concurrency safety:** `allocate()` still locks and checks the expectation in the database. If it refuses because another worker changed the expectation concurrently, `reconcile()` invalidates its view and retries the movement once from fresh reads.
+
 ## Strategies
 
 | Strategy | Family | Score | Fires when | False-positive risk |
@@ -195,12 +204,13 @@ allocation.
 ### Expiry sweep
 
 `EXPECTATION_EXPIRED` is an expectation-level exception, not a movement disposition.
-`sweepExpectations({ store, tenantId, asOf?, limit? })` pages through open and part-paid expectations
-(500 at a time by default) and opens one exception for each whose `expiresAt` is on or before `asOf`
-(default now). The exception carries the expectation id, account, current amount, a detail with the
-reference and expiry, and evidence `{ asOf, status }`. The sweep is idempotent: an expectation with
-any earlier `EXPECTATION_EXPIRED` exception, open, resolved or dismissed, is left alone. It does not
-settle, cancel or otherwise change the expectation. The sweep treats expiry as inclusive; matching's
+`sweepExpectations({ store, tenantId, asOf?, limit? })` uses the indexed `expiresBefore` filter
+to page through open or partially paid invoices expiring by the cutoff (default now).
+The exception records the unpaid balance at detection and the expiry date in evidence.
+Settlement, cancellation and expiry changes resolve the open exception atomically.
+A dismissed date stays dismissed, but a later date can trigger a new exception.
+Check `errors` for failed writes. Constraint conflicts and already handled dates count as skipped.
+The sweep treats expiry as inclusive; matching's
 late exception is a separate, strict past-due-window check that refuses only payments made after the
 expiry instant with `LATE_BEYOND_WINDOW`. Both can legitimately produce an exception for the same truly
 late, unpaid expectation: the sweep raises `EXPECTATION_EXPIRED` against the expectation and matching
@@ -245,6 +255,30 @@ that needs a new receivable must record a new expectation explicitly. No transac
 Read links through `store.listRefundLinks({tenantId,creditMovementId})`, by `refundMovementId`, or
 by `movementIds`. `GET /v1/movements/{id}` returns `refunds` on either side, with exact decimal
 amounts. See [journal treatment](./journal.md#refunds).
+
+### Payments received before invoicing
+
+After reconciliation, `nostro serve` runs `rematch`. Run `nostro reconcile --rematch`
+to do the same manually. The first run starts at the current invoice event position.
+Use `--rematch --all` to check the entire waiting queue once, including older invoices.
+The batch size controls page length. A private tenant cursor watches invoice creation
+and amendment without holding back webhook retention. A pruned gap triggers a full pass.
+
+Only open unmatched, unexpected credit/debit, missing memo and ambiguous exceptions
+with no allocations qualify. The engine compares all current candidates and requires
+an identifier on the winner. A tie or payer and amount alone stays with a person.
+Resolution preserves prior evidence and records the new decision and journal adjustment
+in the transaction holding the payment lock.
+
+### Subscription schedules
+
+Use `nostro schedule create 'SUB-{period}' --account <G-address> --amount 10 --cadence monthly:31 --start-at 2026-01-01 --memo SUB-42 --payers <G-address> --due-after-days 2 --expires-after-days 14`.
+The monthly day clamps to the last day of shorter months. Due and expiry offsets count
+UTC days from the period date. Due defaults to zero days and expiry is optional.
+Generation records its last period transactionally. Amending metadata preserves the
+schedule identity. When identifiers tie within one schedule, the oldest unpaid period
+wins. Excess stays an overpayment and a fully paid schedule yields a duplicate.
+Ties across schedules still require review.
 
 ### Allocation reversals
 

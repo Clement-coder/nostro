@@ -27,6 +27,15 @@ await store.migrate() // creates the database and applies pending migrations; sa
 - Text memos are stored as BLOBs, because a Stellar text memo can contain NUL and a MySQL `TEXT`
   column must not be relied on to preserve it through every client and collation.
 - JSON payloads are stored as `LONGTEXT` with binary collation and parsed in the application.
+- **Schema integrity:** Every applied migration is stored with its SHA-256 checksum in `migrations`.
+  `migrate()` and the first `transaction()` refuse a newer database with `SchemaVersionError`, and
+  `migrate()` refuses an edited migration with `SchemaChecksumError`. `store.checkSchema()` (and
+  `nostro migrate --check`) compares tables, columns, indexes, constraints and triggers against a
+  fresh migration without modifying anything.
+
+- **Batched writes:** `insertMovements()`, `insertExpectations()`, and `emitAll()` run with a fixed
+  number of statements per batch, splitting at 1,000 rows or 2 MiB per statement (well below
+  `max_allowed_packet`). Entity assignments and existence checks are resolved in single bulk queries.
 
 Pass `pool` instead of `connectionString` to share a pool you manage; the store will not end it.
 

@@ -1,0 +1,644 @@
+{
+  "events": [
+    {
+      "eventIdHeader": "Nostro-Event-Id",
+      "eventTypeHeader": "Nostro-Event-Type",
+      "payloadShape": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "allocation": {
+                "$ref": "#/components/schemas/ReversedAllocation"
+              },
+              "expectation": {
+                "$ref": "#/components/schemas/Expectation"
+              },
+              "movement": {
+                "$ref": "#/components/schemas/Movement"
+              }
+            },
+            "required": [
+              "allocation",
+              "expectation",
+              "movement"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "allocation.reversed"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type",
+          "subjectId",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
+      },
+      "schema": "AllocationReversedEvent",
+      "signatureHeader": "Nostro-Signature",
+      "type": "allocation.reversed"
+    },
+    {
+      "eventIdHeader": "Nostro-Event-Id",
+      "eventTypeHeader": "Nostro-Event-Type",
+      "payloadShape": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "exception": {
+                "$ref": "#/components/schemas/Exception"
+              }
+            },
+            "required": [
+              "exception"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "exception.dismissed"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type",
+          "subjectId",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
+      },
+      "schema": "ExceptionDismissedEvent",
+      "signatureHeader": "Nostro-Signature",
+      "type": "exception.dismissed"
+    },
+    {
+      "eventIdHeader": "Nostro-Event-Id",
+      "eventTypeHeader": "Nostro-Event-Type",
+      "payloadShape": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "exception": {
+                "$ref": "#/components/schemas/Exception"
+              }
+            },
+            "required": [
+              "exception"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "exception.opened"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type",
+          "subjectId",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
+      },
+      "schema": "ExceptionOpenedEvent",
+      "signatureHeader": "Nostro-Signature",
+      "type": "exception.opened"
+    },
+    {
+      "eventIdHeader": "Nostro-Event-Id",
+      "eventTypeHeader": "Nostro-Event-Type",
+      "payloadShape": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "exception": {
+                "$ref": "#/components/schemas/Exception"
+              }
+            },
+            "required": [
+              "exception"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "exception.resolved"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type",
+          "subjectId",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
+      },
+      "schema": "ExceptionResolvedEvent",
+      "signatureHeader": "Nostro-Signature",
+      "type": "exception.resolved"
+    },
+    {
+      "eventIdHeader": "Nostro-Event-Id",
+      "eventTypeHeader": "Nostro-Event-Type",
+      "payloadShape": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "expectation": {
+                "$ref": "#/components/schemas/Expectation"
+              },
+              "previous": {
+                "$ref": "#/components/schemas/Expectation"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "expectation",
+              "previous",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "expectation.amended"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type",
+          "subjectId",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
+      },
+      "schema": "ExpectationAmendedEvent",
+      "signatureHeader": "Nostro-Signature",
+      "type": "expectation.amended"
+    },
+    {
+      "eventIdHeader": "Nostro-Event-Id",
+      "eventTypeHeader": "Nostro-Event-Type",
+      "payloadShape": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "allocation": {
+                "type": "null"
+              },
+              "expectation": {
+                "$ref": "#/components/schemas/Expectation"
+              }
+            },
+            "required": [
+              "expectation",
+              "allocation"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "expectation.cancelled"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type",
+          "subjectId",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
+      },
+      "schema": "ExpectationCancelledEvent",
+      "signatureHeader": "Nostro-Signature",
+      "type": "expectation.cancelled"
+    },
+    {
+      "eventIdHeader": "Nostro-Event-Id",
+      "eventTypeHeader": "Nostro-Event-Type",
+      "payloadShape": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "expectation": {
+                "$ref": "#/components/schemas/Expectation"
+              }
+            },
+            "required": [
+              "expectation"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "expectation.created"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type",
+          "subjectId",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
+      },
+      "schema": "ExpectationCreatedEvent",
+      "signatureHeader": "Nostro-Signature",
+      "type": "expectation.created"
+    },
+    {
+      "eventIdHeader": "Nostro-Event-Id",
+      "eventTypeHeader": "Nostro-Event-Type",
+      "payloadShape": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "allocation": {
+                "$ref": "#/components/schemas/Allocation"
+              },
+              "expectation": {
+                "$ref": "#/components/schemas/Expectation"
+              }
+            },
+            "required": [
+              "expectation",
+              "allocation"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "expectation.partially_paid"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type",
+          "subjectId",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
+      },
+      "schema": "ExpectationPartiallyPaidEvent",
+      "signatureHeader": "Nostro-Signature",
+      "type": "expectation.partially_paid"
+    },
+    {
+      "eventIdHeader": "Nostro-Event-Id",
+      "eventTypeHeader": "Nostro-Event-Type",
+      "payloadShape": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "allocation": {
+                "$ref": "#/components/schemas/Allocation"
+              },
+              "expectation": {
+                "$ref": "#/components/schemas/Expectation"
+              }
+            },
+            "required": [
+              "expectation",
+              "allocation"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "expectation.settled"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type",
+          "subjectId",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
+      },
+      "schema": "ExpectationSettledEvent",
+      "signatureHeader": "Nostro-Signature",
+      "type": "expectation.settled"
+    },
+    {
+      "eventIdHeader": "Nostro-Event-Id",
+      "eventTypeHeader": "Nostro-Event-Type",
+      "payloadShape": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "entry": {
+                "$ref": "#/components/schemas/JournalEntry"
+              }
+            },
+            "required": [
+              "entry"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "journal.posted"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type",
+          "subjectId",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
+      },
+      "schema": "JournalPostedEvent",
+      "signatureHeader": "Nostro-Signature",
+      "type": "journal.posted"
+    },
+    {
+      "eventIdHeader": "Nostro-Event-Id",
+      "eventTypeHeader": "Nostro-Event-Type",
+      "payloadShape": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "allocations": {
+                "items": {
+                  "$ref": "#/components/schemas/Allocation"
+                },
+                "type": "array"
+              },
+              "movement": {
+                "$ref": "#/components/schemas/Movement"
+              },
+              "previous": {
+                "enum": [
+                  "pending",
+                  "allocated",
+                  "partial",
+                  "exception",
+                  "ignored"
+                ]
+              }
+            },
+            "required": [
+              "movement",
+              "previous",
+              "allocations"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "movement.decided"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type",
+          "subjectId",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
+      },
+      "schema": "MovementDecidedEvent",
+      "signatureHeader": "Nostro-Signature",
+      "type": "movement.decided"
+    },
+    {
+      "eventIdHeader": "Nostro-Event-Id",
+      "eventTypeHeader": "Nostro-Event-Type",
+      "payloadShape": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "movement": {
+                "$ref": "#/components/schemas/Movement"
+              }
+            },
+            "required": [
+              "movement"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "movement.recorded"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type",
+          "subjectId",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
+      },
+      "schema": "MovementRecordedEvent",
+      "signatureHeader": "Nostro-Signature",
+      "type": "movement.recorded"
+    }
+  ],
+  "format": "nostro-webhooks-v1",
+  "note": "Webhook event types from core EVENT_TYPES; payload shapes from server OpenAPI schemas.",
+  "verification": {
+    "format": "t=<unix_seconds>,v1=<hex_hmac_sha256>",
+    "header": "Nostro-Signature",
+    "module": "@nostro-labs/nostro/webhooks/verify"
+  }
+}

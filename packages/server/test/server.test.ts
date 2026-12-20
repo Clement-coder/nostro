@@ -303,7 +303,8 @@ describe('expectations', () => {
     }
     expect((await app.inject({ url: '/v1/expectations', headers: auth() })).json().data).toEqual([])
     const big = await post(app, { ...ok, metadata: { note: 'x'.repeat(70 * 1024) } })
-    expect(big.statusCode).toBe(400)
+    expect(big.statusCode).toBe(413)
+    expect(big.json()).toMatchObject({ code: 'body_too_large' })
   })
 
   it('cancels an open expectation, records its reason and event, and maps refusals', async () => {
@@ -1086,7 +1087,7 @@ describe('schedules', () => {
       [{ memo: { type: 'text', value: 'x'.repeat(29) } }, /28 bytes/],
       [{ memo: { type: 'id', value: '18446744073709551616' } }, /2\^64/],
       [{ memo: { type: 'hash', value: 'abc' } }, /64 hex/],
-      [{ cadence: { kind: 'monthly', day: 31 } }, /./],
+      [{ cadence: { kind: 'monthly', day: 32 } }, /./],
       [{ cadence: { kind: 'weekly', day: 1.5 } }, /./],
     ] as const) {
       const res = await app.inject({ method: 'POST', url: '/v1/schedules', headers: auth(), payload: { ...body, ...over } })

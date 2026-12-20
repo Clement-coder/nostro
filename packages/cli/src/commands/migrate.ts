@@ -12,11 +12,13 @@ export const migrate: Command = {
 run again, and from several processes at once. No other command changes the schema.
 
 Options:
+  --check              Compare the live schema against a fresh migration without modifying anything
 ${COMMON_HELP}`,
-  options: COMMON,
+  options: { ...COMMON, check: { type: 'boolean' } },
   async run(args, io) {
     positionals(args, 0)
-    const opened = await openStore(database(args, io), io, { create: true }, args)
+    const checkOnly = flag(args, 'check')
+    const opened = await openStore(database(args, io), io, { create: !checkOnly }, args)
     try {
       const before = await opened.store.schemaVersion()
       if (before.current > before.latest) {
@@ -26,6 +28,35 @@ ${COMMON_HELP}`,
             `(${before.latest}). Upgrade @nostro-labs/cli; nothing was changed.\n`,
         )
         return 1
+      }
+      if (checkOnly) {
+        if (before.current !== before.latest) {
+          await write(
+            io.stderr,
+            `${opened.label} is at schema version ${before.current}; expected ${before.latest}. Run "nostro migrate".\n`,
+          )
+          return 1
+        }
+        const result = await opened.store.checkSchema()
+        if (flag(args, 'json')) {
+          await write(io.stdout, json({ database: opened.label, version: before.current, ...result }))
+        } else if (result.ok) {
+          await write(io.stdout, `${opened.label} schema is intact (version ${before.current}).\n`)
+        } else {
+          await write(io.stderr, `${opened.label} schema differs from fresh migration (${result.differences.length} difference(s)):\n`)
+          for (const d of result.differences) {
+            const detail =
+              d.status === 'different'
+                ? ` (expected ${d.expected}, got ${d.actual})`
+                : d.expected !== undefined
+                  ? ` (expected ${d.expected})`
+                  : d.actual !== undefined
+                    ? ` (actual ${d.actual})`
+                    : ''
+            await write(io.stderr, `  [${d.status}] ${d.kind} ${d.name}${detail}\n`)
+          }
+        }
+        return result.ok ? 0 : 1
       }
       await opened.store.migrate()
       const after = await opened.store.schemaVersion()

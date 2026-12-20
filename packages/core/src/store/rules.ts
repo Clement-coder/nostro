@@ -427,3 +427,19 @@ export async function reversalInputs(tx: StoreTx, tenantId: string, id: string, 
   }
   return { movement, allocation }
 }
+
+/** Called under the expectation lock, in the transaction changing its state. */
+export async function closeExpiry(
+  tx: StoreTx, e: Expectation, status: ExpectationStatus, expiresAt = e.expiresAt,
+): Promise<void> {
+  let note: string
+  if (status === 'settled') note = 'Expectation settled'
+  else if (status === 'cancelled') note = 'Expectation cancelled'
+  else if (e.expiresAt && expiresAt?.getTime() !== e.expiresAt.getTime()) {
+    note = expiresAt ? 'Expiry date changed' : 'Expiry cleared'
+  } else return
+  const rows = await tx.listExceptions({
+    tenantId: e.tenantId, expectationId: e.id, code: 'EXPECTATION_EXPIRED', status: 'open',
+  })
+  for (const row of rows) await tx.resolveException(e.tenantId, row.id, { status: 'resolved', note })
+}

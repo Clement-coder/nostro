@@ -82,7 +82,7 @@ export const query = {
     movementId: { type: 'string', minLength: 1, maxLength: 128 },
     expectationId: { type: 'string', minLength: 1, maxLength: 128 },
   }),
-  events: listQuery({}),
+  events: listQuery({ type: { type: 'string', minLength: 1, maxLength: 512, description: 'Only these event types, comma separated, for example `expectation.settled,expectation.cancelled`.' } }),
   schedules: {
     type: 'object',
     additionalProperties: false,
@@ -314,7 +314,6 @@ export const postJournalBody = {
     reason: { type: 'string', minLength: 1 },
     note: { type: 'string' },
     postedBy: { type: 'string' },
-    movementId: { type: 'string', minLength: 1 },
     effectiveAt: { type: 'string', format: 'date-time' },
     lines: {
       type: 'array',
@@ -332,17 +331,19 @@ const str = { type: 'string' }
 const int = { type: 'integer' }
 const time = { type: 'string', format: 'date-time' }
 const amount = { type: 'string', pattern: AMOUNT }
-const record = (properties: Record<string, object>) => ({
+const record = (properties: Record<string, object>, optional: Record<string, object> = {}) => ({
   type: 'object',
   additionalProperties: false,
   required: Object.keys(properties),
-  properties,
+  properties: { ...properties, ...optional },
 })
 
 const PROBLEM_CODES: readonly ProblemCode[] = [
   'unauthorized',
   'forbidden',
   'invalid_request',
+  'body_too_large',
+  'unsupported_media_type',
   'invalid_expectation',
   'invalid_resolution',
   'resolution_refused',
@@ -438,7 +439,7 @@ export const components = {
     metadata: { type: 'object', additionalProperties: str },
     createdAt: time,
     updatedAt: time,
-  }),
+  }, { scheduleId: str, schedulePeriod: nullable(str) }),
   ReversedAllocation: record({
     id: str, movementId: str, expectationId: str, amount, asset: str, strategy: str,
     score: nullable({ type: 'number' }), decision: nullable({}), createdAt: time,
@@ -805,6 +806,8 @@ export const scheduleBody = {
   additionalProperties: false,
   required: ['referencePattern','account','amount','cadence','startAt'],
   properties: {
+    dueAfterDays: { type: 'integer', minimum: 0, maximum: 3650000 },
+    expiresAfterDays: { type: 'integer', minimum: 0, maximum: 3650000 },
     referencePattern: { type: 'string', minLength: 1 },
     account: { type: 'string', minLength: 1 },
     amount: { type: 'string', pattern: '^[0-9]+(\\.[0-9]+)?$' },
@@ -816,7 +819,7 @@ export const scheduleBody = {
       oneOf: [
         { type: 'object', additionalProperties: false, required: ['kind'], properties: { kind: { const: 'daily' } } },
         { type: 'object', additionalProperties: false, required: ['kind','day'], properties: { kind: { const: 'weekly' }, day: { type: 'integer', minimum: 0, maximum: 6 } } },
-        { type: 'object', additionalProperties: false, required: ['kind','day'], properties: { kind: { const: 'monthly' }, day: { type: 'integer', minimum: 1, maximum: 28 } } },
+        { type: 'object', additionalProperties: false, required: ['kind','day'], properties: { kind: { const: 'monthly' }, day: { type: 'integer', minimum: 1, maximum: 31 } } },
       ],
     },
     startAt: { type: 'string', format: 'date-time' },
