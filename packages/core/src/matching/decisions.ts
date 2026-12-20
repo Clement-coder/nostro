@@ -45,6 +45,10 @@ export function decisionResult(decision: Decision): Json {
     case 'allocate':
       return {
         outcome: 'allocate',
+        allocations: (decision.allocations ?? [{ expectationId: decision.expectationId, amount: decision.amount }]).map((a) => ({
+          expectationId: a.expectationId,
+          amount: a.amount.toString(),
+        })),
         expectationId: decision.expectationId,
         amount: decision.amount.toString(),
         residual: decision.residual === null ? null : decision.residual.toString(),

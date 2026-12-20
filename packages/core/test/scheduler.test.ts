@@ -254,4 +254,29 @@ describe('schedule', () => {
     expect(report.streams).toHaveLength(2)
     expect(report.streams.every((s) => s.caughtUp)).toBe(true)
   })
+
+  it('keeps two sources with the same name on different networks apart (#172)', async () => {
+    const store = new MemoryStore()
+    const pulled: string[] = []
+    const onNetwork = (network: string): MovementSource => ({
+      name: 'horizon',
+      network,
+      pull: async (req) => {
+        pulled.push(network)
+        if (req.cursor !== null) return { movements: [], cursor: req.cursor, caughtUp: true }
+        return {
+          movements: [{ ...movement(req.account, '7'), network, source: 'horizon' }],
+          cursor: '7',
+          caughtUp: true,
+        }
+      },
+    })
+
+    const report = await schedule({ store, tenantId: T, sources: [onNetwork('testnet'), onNetwork('public')], accounts: [A] })
+
+    expect(report.errors).toEqual([])
+    expect(report.inserted).toBe(2)
+    expect(pulled.sort()).toEqual(['public', 'testnet'])
+    expect((await store.listMovements({ tenantId: T })).map((m) => m.network).sort()).toEqual(['public', 'testnet'])
+  })
 })
