@@ -32,7 +32,12 @@ function once(text: string): string {
   return s.replace(SEPARATORS, '')
 }
 
+const NORMALIZE_CACHE_LIMIT = 20_000
+const normalizeCache = new Map<string, string>()
+
 export function normalizeReference(text: string): string {
+  const cached = normalizeCache.get(text)
+  if (cached !== undefined) return cached
   // Dropping separators can expose a prefix ("I-NV 5"), and upper-casing can
   // leave text NFKC would change, so repeat until nothing does. The text is
   // whatever a payer sent, so the repeats are bounded.
@@ -42,6 +47,11 @@ export function normalizeReference(text: string): string {
     if (next === s) break
     s = next
   }
+  if (normalizeCache.size >= NORMALIZE_CACHE_LIMIT) {
+    const oldest = normalizeCache.keys().next().value
+    if (oldest !== undefined) normalizeCache.delete(oldest)
+  }
+  normalizeCache.set(text, s)
   return s
 }
 

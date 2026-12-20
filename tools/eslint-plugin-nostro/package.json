@@ -1,0 +1,6 @@
+{
+  "name": "eslint-plugin-nostro",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.js"
+}
