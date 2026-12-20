@@ -78,11 +78,15 @@ export async function schedule(options: SchedulerOptions): Promise<ScheduleRepor
   const maxBackoffMs = options.maxBackoffMs ?? 60_000
   const getNow = options.now ?? (() => Date.now())
 
+  // Map each stream state to the source object it runs, so two sources may
+  // share a name (and network) without one hiding the other's cursor stream.
+  const stateSource = new Map<StreamState, MovementSource>()
+
   // Build initial state for every (source, account) pair.
   const states: StreamState[] = []
   for (const source of options.sources) {
     for (const account of options.accounts) {
-      states.push({
+      const state: StreamState = {
         source: source.name,
         network: source.network,
         account,
@@ -95,7 +99,9 @@ export async function schedule(options: SchedulerOptions): Promise<ScheduleRepor
         error: null,
         errorCount: 0,
         nextRunAt: 0,
-      })
+      }
+      states.push(state)
+      stateSource.set(state, source)
     }
   }
 
@@ -159,7 +165,7 @@ export async function schedule(options: SchedulerOptions): Promise<ScheduleRepor
     active.add(key)
     inFlight += 1
     try {
-      const source = sourceMap.get(`${state.network}:${state.source}`)!
+      const source = stateSource.get(state)!
       const syncOpts: SyncOptions = {
         store: options.store,
         source,

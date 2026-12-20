@@ -1,19 +1,24 @@
 /**
  * `nostro report <kind> [options]`
  *
- * Supported sub-commands (issues #56 and #57):
+ * Supported sub-commands (issues #56, #57 and #218):
  *   trial-balance   Per-account, per-asset totals and net balances
  *   ledger          Account ledger with opening balance and running total
  *   balance-sheet   Assets, liabilities, equity and current earnings
  *   income          Income and expense accounts for a period
+ *   intercompany    Balances between the tenant's entities, pair by pair
  */
 import {
   accountLedger,
   balanceSheet,
+  eliminationJson,
   incomeStatement,
   trialBalance,
   agingReport,
+  reportChanges,
   costBasis,
+  intercompanyReport,
+  intercompanyReportJson,
   parseAsset,
   journalCsvCell,
   journalCsvRow,
@@ -45,10 +50,21 @@ function shortAsset(asset: string): string {
   return `${code}:${issuer.slice(0, 4)}...${issuer.slice(-4)}`
 }
 
+/**
+ * The one place the CLI refuses `--consolidated` together with `--entity`: a
+ * consolidated report is the whole group by definition, so an entity filter
+ * cannot apply to it (issue #218).
+ */
+function refuseConsolidatedWithEntity(entityId: string | undefined, consolidated: boolean): void {
+  if (consolidated && entityId !== undefined) {
+    throw new UsageError('--consolidated reports the whole group and cannot be combined with --entity.')
+  }
+}
+
 export const report: Command = {
   name: 'report',
-  summary: 'Trial balance, account ledger, balance sheet, income statement, aging, and gains',
-  usage: '<trial-balance|ledger|balance-sheet|income|aging|gains> [options]',
+  summary: 'Trial balance, account ledger, balance sheet, income statement, aging, intercompany, changes, and gains',
+  usage: '<trial-balance|ledger|balance-sheet|income|aging|intercompany|changes|gains> [options]',
   help: `Run accounting reports.
 
 Subcommands:
@@ -57,13 +73,18 @@ Subcommands:
   balance-sheet        Assets, liabilities, equity + current earnings as of --as-of
   income               Income and expense accounts for a period
   aging                Aging of open expectations and unexplained money as of --as-of
+  intercompany         Balances between entities of the tenant, as of --as-of
+  changes              Journal entries that changed the report between two --known-at snapshots
   gains                Realised gains and open lots for a period (--from and --to)
 
 Options:
-  --as-of <date>       Balance as of this instant (trial-balance, balance-sheet, aging)
+  --as-of <date>       Balance as of this instant (trial-balance, balance-sheet, aging, intercompany, changes)
+  --known-at <date>    Reproduce the report as it was known at this instant (all reports)
+  --known-at-before <date>  Earlier snapshot boundary for the changes report
   --account <code>     Account code (ledger, gains)
   --asset <id>         Asset id, e.g. "native" or "USDC:GA5Z..." (ledger, gains)
   --entity <id>        Only lines belonging to this entity
+  --consolidated       Eliminate matched due-to/due-from between entities (trial-balance, balance-sheet)
   --from <date>        Period start, inclusive (ledger, income, gains)
   --to <date>          Period end, exclusive (ledger, income, gains)
   --buckets <n,n,...>  Aging bucket boundaries, comma-separated (default 30,60,90)
@@ -73,9 +94,12 @@ ${COMMON_HELP}`,
   options: {
     ...COMMON,
     'as-of': { type: 'string' },
+    'known-at': { type: 'string' },
+    'known-at-before': { type: 'string' },
     account: { type: 'string' },
     asset: { type: 'string' },
     entity: { type: 'string' },
+    consolidated: { type: 'boolean' },
     from: { type: 'string' },
     to: { type: 'string' },
     buckets: { type: 'string' },
@@ -88,14 +112,26 @@ ${COMMON_HELP}`,
     const isJson = flag(args, 'json')
     const entityId = string(args, 'entity')
     const entity = entityId === undefined ? {} : { entityId }
+    const knownAt = date(args, 'known-at')
 
     if (sub === 'trial-balance') {
       const asOf = date(args, 'as-of')
+      const consolidated = flag(args, 'consolidated')
+      refuseConsolidatedWithEntity(entityId, consolidated)
       return withStore(args, io, async (store) => {
-        const report = await trialBalance({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...entity })
+        const report = await trialBalance({
+          store,
+          tenantId,
+          ...(asOf !== undefined ? { asOf } : {}),
+          ...(knownAt !== undefined ? { knownAt } : {}),
+          ...(entityId === undefined ? {} : { entityId }),
+          ...(consolidated ? { consolidated } : {}),
+        })
         if (isJson) {
           await write(io.stdout, json({
             balanced: report.balanced,
+            consolidated: report.consolidated,
+            eliminations: report.eliminations.map(eliminationJson),
             assetTotals: report.assetTotals.map(t => ({ asset: t.asset, net: t.net.toString() })),
             lines: report.lines.map(l => ({
               account: l.account,
@@ -117,6 +153,14 @@ ${COMMON_HELP}`,
             ])
           }
           await write(io.stdout, table(rows))
+          if (report.eliminations.length > 0) {
+            await write(io.stdout, `\nEliminated intercompany (consolidated):\n`)
+            const removed: string[][] = [['Account', 'Asset', 'Removed']]
+            for (const e of report.eliminations) {
+              removed.push([e.account, shortAsset(e.asset), fmt(e.removed, e.decimals)])
+            }
+            await write(io.stdout, table(removed))
+          }
           await write(io.stdout, `\nBalanced: ${report.balanced ? 'yes' : 'NO — entries do not balance'}\n`)
         }
         return report.balanced ? 0 : 1
@@ -131,7 +175,7 @@ ${COMMON_HELP}`,
       const from = date(args, 'from')
       const to = date(args, 'to')
       return withStore(args, io, async (store) => {
-        const ledger = await accountLedger({ store, tenantId, account, asset: assetId, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }), ...entity })
+        const ledger = await accountLedger({ store, tenantId, account, asset: assetId, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }), ...(knownAt !== undefined ? { knownAt } : {}), ...entity })
         if (isJson) {
           await write(io.stdout, json({
             account: ledger.account,
@@ -174,12 +218,23 @@ ${COMMON_HELP}`,
 
     if (sub === 'balance-sheet') {
       const asOf = date(args, 'as-of')
+      const consolidated = flag(args, 'consolidated')
+      refuseConsolidatedWithEntity(entityId, consolidated)
       return withStore(args, io, async (store) => {
-        const bs = await balanceSheet({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...entity })
+        const bs = await balanceSheet({
+          store,
+          tenantId,
+          ...(asOf !== undefined ? { asOf } : {}),
+          ...(knownAt !== undefined ? { knownAt } : {}),
+          ...(entityId === undefined ? {} : { entityId }),
+          ...(consolidated ? { consolidated } : {}),
+        })
         if (isJson) {
           await write(io.stdout, json({
             asOf: bs.asOf?.toISOString() ?? null,
             balanced: bs.balanced,
+            consolidated: bs.consolidated,
+            eliminations: bs.eliminations.map(eliminationJson),
             currentEarnings: bs.currentEarnings.map(e => ({ asset: e.asset, amount: e.amount.toString() })),
             sections: bs.sections.map(s => ({
               kind: s.kind,
@@ -198,6 +253,11 @@ ${COMMON_HELP}`,
             const rows = bs.currentEarnings.map(e => ['(net income)', shortAsset(e.asset), fmt(e.amount, e.decimals)])
             await write(io.stdout, table(rows))
           }
+          if (bs.eliminations.length > 0) {
+            await write(io.stdout, `\n=== ELIMINATED INTERCOMPANY (CONSOLIDATED) ===\n`)
+            const rows = bs.eliminations.map(e => [e.account, shortAsset(e.asset), fmt(e.removed, e.decimals)])
+            await write(io.stdout, table(rows))
+          }
           await write(io.stdout, `\nBalanced: ${bs.balanced ? 'yes' : 'NO'}\n`)
         }
         return bs.balanced ? 0 : 1
@@ -208,7 +268,7 @@ ${COMMON_HELP}`,
       const from = date(args, 'from')
       const to = date(args, 'to')
       return withStore(args, io, async (store) => {
-        const stmt = await incomeStatement({ store, tenantId, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }), ...entity })
+        const stmt = await incomeStatement({ store, tenantId, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }), ...(knownAt !== undefined ? { knownAt } : {}), ...entity })
         if (isJson) {
           await write(io.stdout, json({
             from: stmt.from?.toISOString() ?? null,
@@ -427,6 +487,47 @@ ${COMMON_HELP}`,
       })
     }
 
+    if (sub === 'intercompany') {
+      const asOf = date(args, 'as-of')
+      return withStore(args, io, async (store) => {
+        const report = await intercompanyReport({
+          store,
+          tenantId,
+          ...(asOf !== undefined ? { asOf } : {}),
+        })
+        if (isJson) {
+          await write(io.stdout, json(intercompanyReportJson(report)))
+        } else {
+          await write(io.stdout, `\nIntercompany balances${report.asOf !== null ? ` as of ${report.asOf.toISOString().slice(0, 10)}` : ''}\n`)
+          if (report.rows.length === 0) {
+            await write(io.stdout, '\nNo transfers between entities of this tenant.\n')
+          } else {
+            const label = (id: string, name: string | null) => (id === 'none' ? 'none' : name !== null ? `${id} (${name})` : id)
+            const rows: string[][] = [['From', 'To', 'Asset', 'Paid A→B', 'Paid B→A', 'Net', 'Owed by']]
+            for (const r of report.rows) {
+              rows.push([
+                label(r.entityA, r.nameA),
+                label(r.entityB, r.nameB),
+                shortAsset(r.asset),
+                fmt(r.paidAToB, r.decimals),
+                fmt(r.paidBToA, r.decimals),
+                fmt(r.net, r.decimals),
+                r.owedBy === null ? '—' : r.owedBy === 'none' ? 'none' : r.owedBy,
+              ])
+            }
+            await write(io.stdout, table(rows))
+            if (!report.agreed) {
+              await write(io.stdout, `\nDISAGREEMENT: a transfer between entities is posted on only one side, or the two sides state different amounts. A pair that disagrees is marked below.\n`)
+              const rows2: string[][] = [['From', 'To', 'Asset', 'Agreed']]
+              for (const r of report.rows) rows2.push([label(r.entityA, r.nameA), label(r.entityB, r.nameB), shortAsset(r.asset), r.agreed ? 'yes' : 'NO'])
+              await write(io.stdout, table(rows2))
+            }
+          }
+        }
+        return report.agreed ? 0 : 1
+      })
+    }
+
     if (sub === 'gains') {
       const assetIdStr = string(args, 'asset')
       if (assetIdStr === undefined) throw new UsageError('gains requires --asset <id>.')
@@ -525,6 +626,62 @@ ${COMMON_HELP}`,
       })
     }
 
-    throw new UsageError(`Unknown report type ${JSON.stringify(sub)}. Use trial-balance, ledger, balance-sheet, income, aging or gains.`)
+    if (sub === 'changes') {
+      if (knownAt === undefined) throw new UsageError('changes requires --known-at <date>.')
+      const asOf = date(args, 'as-of')
+      const knownAtBefore = date(args, 'known-at-before')
+      return withStore(args, io, async (store) => {
+        const result = await reportChanges({
+          store,
+          tenantId,
+          knownAt,
+          ...(asOf !== undefined ? { asOf } : {}),
+          ...(knownAtBefore !== undefined ? { knownAtBefore } : {}),
+          ...entity,
+        })
+        if (isJson) {
+          await write(io.stdout, json({
+            knownAtBefore: result.knownAtBefore?.toISOString() ?? null,
+            knownAt: result.knownAt.toISOString(),
+            entries: result.entries.map((e) => ({
+              id: e.id,
+              seq: e.seq,
+              kind: e.kind,
+              postedAt: e.postedAt.toISOString(),
+              effectiveAt: e.effectiveAt.toISOString(),
+              description: e.description,
+              movementId: e.movementId,
+              accountEffects: Object.fromEntries(
+                Object.entries(e.accountEffects).map(([k, v]) => [k, v.toString()]),
+              ),
+            })),
+          }))
+        } else {
+          const label = knownAtBefore !== undefined
+            ? `Changes between ${knownAtBefore.toISOString().slice(0, 19)}Z and ${knownAt.toISOString().slice(0, 19)}Z`
+            : `Changes up to ${knownAt.toISOString().slice(0, 19)}Z`
+          await write(io.stdout, `\n${label}\n`)
+          if (result.entries.length === 0) {
+            await write(io.stdout, 'No changes in this window.\n')
+          } else {
+            const rows: string[][] = [['Seq', 'Kind', 'Posted', 'Effective', 'Description', 'Movement']]
+            for (const e of result.entries) {
+              rows.push([
+                String(e.seq),
+                e.kind,
+                e.postedAt.toISOString().slice(0, 10),
+                e.effectiveAt.toISOString().slice(0, 10),
+                e.description.slice(0, 50),
+                e.movementId?.slice(0, 8) ?? '',
+              ])
+            }
+            await write(io.stdout, table(rows))
+          }
+        }
+        return 0
+      })
+    }
+
+    throw new UsageError(`Unknown report type ${JSON.stringify(sub)}. Use trial-balance, ledger, balance-sheet, income, aging, intercompany, changes or gains.`)
   },
 }

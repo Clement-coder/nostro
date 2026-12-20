@@ -81,7 +81,7 @@ from a Horizon server that was a moment behind.
 
 Not covered yet:
 
-- **Liquidity pool shares** are skipped, as nostro does not record them as movements.
+- **Liquidity pool shares** use `pool:<64 lowercase hex>` asset ids and are recorded from deposit, withdrawal, and revocation effects. Existing holdings without a recorded opening or share movements are reported as not attested, rather than as mismatches.
 - **History Horizon no longer keeps, is now reported at ingest.** An ascending read from before
   Horizon's retention window starts at the first record it still has. `sync()` detects that — a
   stored cursor whose ledger is older than `history_elder_ledger`, or a first sync whose effects do

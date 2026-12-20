@@ -56,6 +56,7 @@ export function desiredLines(
   exceptions: readonly ExceptionRecord[],
   refunds: readonly RefundLink[] = [],
   transfers: readonly InternalTransferLink[] = [],
+  poolOperation = false,
 ): DesiredLine[] | null {
   if (movement.disposition === 'pending') return null
 
@@ -74,6 +75,10 @@ export function desiredLines(
       exceptionId: null,
     },
   ]
+  if (poolOperation) {
+    lines.push({ role: 'conversion', side: other, amount: movement.amount, expectationId: null, exceptionId: null })
+    return lines
+  }
   const transfer = transfers.find((link) => link.movementIds.includes(movement.id))
   if (transfer !== null && transfer !== undefined && allocations.length === 0 && refunds.length === 0) {
     const role: LineRole = transfer.sameEntity ? 'in_transit' : credit ? 'due_to' : 'due_from'
@@ -190,6 +195,7 @@ function describe(kind: JournalEntryKind, movement: Movement): string {
 }
 
 export interface PostingPlanOptions {
+  readonly poolOperation?: boolean
   readonly refunds?: readonly RefundLink[]
   readonly transfers?: readonly InternalTransferLink[]
   readonly chart?: ChartOfAccounts
@@ -221,7 +227,7 @@ export function planPosting(
   existing: readonly JournalEntry[],
   options: PostingPlanOptions = {},
 ): NewJournalEntry | null {
-  const desired = desiredLines(movement, allocations, exceptions, options.refunds, options.transfers)
+  const desired = desiredLines(movement, allocations, exceptions, options.refunds, options.transfers, options.poolOperation)
   if (desired === null) return null
 
   // Check for trade leg pairs: movements with externalId ending in :sold or :bought

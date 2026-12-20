@@ -186,7 +186,7 @@ webhooks.
 - **Matching:** truncated text memos, `MEMO_HASH` references, known-payer corroboration, amount
   fingerprints, claimable-balance lifecycles, several payments in one transaction, path-payment
   slippage, and one payment covering several invoices with no per-invoice reference.
-- **Balance attestation** does not cover issuer accounts or liquidity pool shares, nor history
+- **Balance attestation** does not cover issuer accounts, nor history
   that Horizon no longer keeps.
 - **Sources:** Horizon only. There is no Stellar RPC source, and no SEP-41 contract tokens.
 - **Accounting:** generic CSV export only, with no accounting periods.

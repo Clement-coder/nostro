@@ -28,7 +28,8 @@ all of an account's effects in the operation):
 | `account_created` | credit of `starting_balance` — *unless* the account was also credited in the same operation (CAP-73 SAC transfers that create the destination emit both) |
 | `trade` | debit `sold_*`, credit `bought_*` (account's perspective) — *unless* the account was debited in the same operation: those are a path payment's intermediate hops, already covered by its debit |
 | `liquidity_pool_trade` | same skip rule; amounts are from the **pool's** perspective, so the account paid `bought` and received `sold` |
-| `liquidity_pool_deposited` / `_withdrew` | debit / credit each reserve |
+| `liquidity_pool_deposited` / `_withdrew` | debit / credit each reserve and credit / debit the pool share asset (`pool:<id>`) |
+| `liquidity_pool_revoked` | debit the revoked pool share asset |
 | `contract_credited` / `_debited` | ignored — filed under the invoking account, not the contract, and never move the invoker's own balance |
 | zero amounts | ignored — they exist (sponsored `create_account` with a zero balance) and carry no value |
 | everything else | not a value movement |
@@ -45,6 +46,8 @@ unable to cross its own offers.
 
 - Balance invariant I2 can hold for accounts that trade or provide liquidity, not only for accounts
   that receive payments.
+- Pool share balances are attested as seven-decimal assets. Existing balances predating recorded
+  share movements are reported as not attested until an opening balance is recorded.
 - Effects and fees have separate cursors (`horizon` and `horizon-fees`), since they page different
   feeds.
 - An ascending cursor older than Horizon's retention window is silently moved to the oldest retained

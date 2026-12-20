@@ -27,7 +27,7 @@
  *   starting balance) and carry no value, so they produce no movement.
  */
 import type { Memo, MovementKind, NewMovement } from '../../model/index.js'
-import { Money, NATIVE, asset, issuerOf, parseAsset } from '../../money/index.js'
+import { Money, NATIVE, asset, issuerOf, parseAsset, poolAsset } from '../../money/index.js'
 import type { AssetId } from '../../money/index.js'
 import type { HorizonEffect, HorizonOperation, HorizonTransaction } from './records.js'
 import { ledgerOfToid, operationIdOf } from './records.js'
@@ -256,6 +256,19 @@ export function normalizeEffects(
             counterparty: null,
           }),
         )
+        const shares = deposit ? effect.shares_received : effect.shares_redeemed
+        const poolId = effect.liquidity_pool_id ?? effect.liquidity_pool?.id
+        if (shares !== undefined && poolId !== undefined) {
+          const shareAsset = poolAsset(poolId)
+          push(`${effect.id}:shares`, deposit ? 'credit' : 'debit', Money.parse(shares, shareAsset), { kind: 'transfer', counterparty: null })
+        }
+        break
+      }
+      case 'liquidity_pool_revoked': {
+        const poolId = effect.liquidity_pool_id ?? effect.liquidity_pool?.id
+        if (effect.shares_revoked !== undefined && poolId !== undefined) {
+          push(`${effect.id}:shares`, 'debit', Money.parse(effect.shares_revoked, poolAsset(poolId)), { kind: 'transfer', counterparty: null })
+        }
         break
       }
       default:

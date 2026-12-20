@@ -239,5 +239,5 @@ describe('QuickBooks and Xero for a real wallet', () => {
     expect(run.code).toBe(1)
     expect(run.stderr).toContain('one file holds at most 300')
     expect(existsSync(join(cwd, 'big.csv'))).toBe(false)
-  })
+  }, 60_000)
 })

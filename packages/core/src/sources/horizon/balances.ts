@@ -3,7 +3,7 @@
  * changed, for attesting them against recorded movements (I2).
  */
 import type { AssetSupply, BalanceLine, BalanceSnapshot, BalanceSource } from '../../invariants/index.js'
-import { Money, NATIVE, asset, issuerOf, isNative } from '../../money/index.js'
+import { Money, NATIVE, asset, issuerOf, isNative, poolAsset } from '../../money/index.js'
 import type { AssetId } from '../../money/index.js'
 import type { HorizonClient } from './client.js'
 import { HorizonError } from './client.js'
@@ -35,20 +35,16 @@ export class HorizonBalanceSource implements BalanceSource {
     }
     const { body, latestLedger } = response
     const balances: BalanceLine[] = []
-    const poolShares: string[] = []
     for (const b of body.balances) {
-      // Pool shares are not movements nostro records.
       if (b.asset_type === 'liquidity_pool_shares') {
-        poolShares.push(b.liquidity_pool_id ?? b.asset_code ?? 'unknown')
-        continue
+        if (b.liquidity_pool_id === undefined) throw new Error('Horizon pool share balance has no liquidity_pool_id')
+        balances.push({ amount: Money.parse(b.balance, poolAsset(b.liquidity_pool_id)), lastModifiedLedger: b.last_modified_ledger ?? body.last_modified_ledger })
+      } else {
+        const id = b.asset_type === 'native' ? NATIVE : asset(b.asset_code ?? '', b.asset_issuer ?? '')
+        balances.push({ amount: Money.parse(b.balance, id), lastModifiedLedger: b.last_modified_ledger ?? body.last_modified_ledger })
       }
-      const id = b.asset_type === 'native' ? NATIVE : asset(b.asset_code ?? '', b.asset_issuer ?? '')
-      balances.push({
-        amount: Money.parse(b.balance, id),
-        lastModifiedLedger: b.last_modified_ledger ?? body.last_modified_ledger,
-      })
     }
-    return { account, ledger: latestLedger, balances, poolShares }
+    return { account, ledger: latestLedger, balances }
   }
 
   async supply(account: string, assetId: AssetId): Promise<AssetSupply | null> {

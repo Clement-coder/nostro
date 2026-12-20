@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MatchStrategy, Movement, NewMovement } from '../src/index.js'
-import { DEFAULT_STRATEGIES, MemoryStore, Money, NATIVE, asset, reconcile } from '../src/index.js'
+import { DEFAULT_STRATEGIES, MemoryStore, Money, NATIVE, asset, poolAsset, reconcile } from '../src/index.js'
 
 const T = 'acme'
 const ACCOUNT = `G${'A'.repeat(55)}`
@@ -44,6 +44,32 @@ async function ingest(store: MemoryStore, ...movements: NewMovement[]): Promise<
 }
 
 describe('reconcile', () => {
+  it('ignores every movement in a pool operation and posts conversion legs', async () => {
+    const store = new MemoryStore()
+    const txHash = 'f'.repeat(64)
+    const operationId = 'pool-operation'
+    const [reserve, shares] = await ingest(store,
+      payment({ externalId: 'reserve', txHash, operationId, direction: 'debit', amount: Money.parse('2', NATIVE) }),
+      payment({ externalId: 'shares', txHash, operationId, direction: 'credit', amount: Money.parse('1', poolAsset('a'.repeat(64))) }),
+    )
+    const report = await reconcile({ store, tenantId: T })
+    expect(report.exceptions).toEqual({})
+    expect(report.ignored).toBe(2)
+    expect((await store.getMovement(T, reserve!.id))?.ignoredReason).toBe('liquidity pool')
+    expect((await store.getMovement(T, shares!.id))?.ignoredReason).toBe('liquidity pool')
+    const entries = await store.listJournalEntries({ tenantId: T })
+    expect(entries.flatMap(e => e.lines.map(l => l.role))).toContain('conversion')
+    for (const entry of entries) {
+      const totals = new Map<string, { debit: bigint; credit: bigint }>()
+      for (const line of entry.lines) {
+        const total = totals.get(line.amount.asset) ?? { debit: 0n, credit: 0n }
+        total[line.side] += line.amount.raw
+        totals.set(line.amount.asset, total)
+      }
+      expect([...totals.values()].every(total => total.debit === total.credit)).toBe(true)
+    }
+  })
+
   it('decides every pending movement and records each outcome', async () => {
     const { store, muxed, memo, plain } = await invoices()
     const [toMuxed, overpaid, noMemo, fee] = await ingest(

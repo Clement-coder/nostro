@@ -40,8 +40,8 @@ ledger must add up to it, however much happens afterwards.
 3. Compare per asset, starting from the account's opening balances when it has them and excluding
    movements through the opening ledger. An asset with recorded movements but no balance line must
    sum to zero as of the snapshot's ledger. An asset the account issues has no balance line to
-   compare with and is reported as `issuer`, not attested. Liquidity pool shares are skipped by
-   attestation; `nostro open` refuses them rather than dropping them.
+   compare with and is reported as `issuer`, not attested. Legacy pool holdings with no recorded
+   opening or share movements are reported as `not_attested`; new pool share movements are compared.
 4. On a mismatch, wait about a ledger and repeat steps 2–3 against the same snapshot, a bounded
    number of times. Only a mismatch that survives is reported.
 
