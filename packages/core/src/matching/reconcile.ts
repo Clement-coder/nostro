@@ -27,9 +27,10 @@
 import { recogniseRefund } from './refunds.js'
 import type { PostOptions } from '../journal/index.js'
 import { postMovement } from '../journal/index.js'
-import type { ExceptionCode, Expectation, Movement } from '../model/index.js'
+import type { Direction, ExceptionCode, Expectation, Movement } from '../model/index.js'
+import { Money } from '../money/index.js'
 import type { Store, StoreTx } from '../store/index.js'
-import { sumAmounts } from '../store/index.js'
+import { ConstraintError } from '../store/index.js'
 import type { DecideOptions } from './engine.js'
 import { decide } from './engine.js'
 import { snapshotDecision } from './decisions.js'
@@ -60,44 +61,155 @@ export interface ReconcileReport {
   readonly errors: readonly { readonly movementId: string; readonly error: Error }[]
 }
 
-async function candidatesFor(tx: StoreTx, movement: Movement): Promise<Candidate[]> {
-  const { tenantId, account, direction } = movement
-  const found = new Map<string, Expectation>()
-  const add = (list: readonly Expectation[]) => {
-    for (const e of list) {
-      // A muxed id only means something on its own base account.
-      if (e.status !== 'cancelled' && e.account === account && e.direction === direction) found.set(e.id, e)
+const EXPECTATION_EVENTS = new Set([
+  'expectation.created',
+  'expectation.amended',
+  'expectation.partially_paid',
+  'expectation.settled',
+  'expectation.cancelled',
+])
+
+const RETRYABLE_ALLOCATION_CONSTRAINTS = new Set([
+  'allocation_over_expectation',
+  'allocation_expectation_cancelled',
+  'expectation_not_open',
+])
+
+function remainingOf(expectation: Expectation, allocatedRaw: bigint | undefined): Money {
+  const paid = allocatedRaw ?? 0n
+  const left = expectation.amount.raw - paid
+  return Money.fromRaw(left < 0n ? 0n : left, expectation.amount.asset, expectation.amount.decimals)
+}
+
+/**
+ * Per-reconcile() view of open and partially paid expectations, keyed by
+ * (account, direction). Synced at the start of each movement's transaction via
+ * the event log so only expectations that changed are reloaded.
+ */
+class ExpectationCache {
+  private readonly buckets = new Map<string, Map<string, Candidate>>()
+  private readonly loaded = new Set<string>()
+  private lastEventSeq: number | null = null
+
+  constructor(private readonly tenantId: string) {}
+
+  invalidate(): void {
+    this.buckets.clear()
+    this.loaded.clear()
+    this.lastEventSeq = null
+  }
+
+  async sync(tx: StoreTx): Promise<void> {
+    if (this.lastEventSeq === null) {
+      this.lastEventSeq = await tx.getLatestEventSeq(this.tenantId)
+      return
+    }
+    if (this.loaded.size === 0) {
+      this.lastEventSeq = await tx.getLatestEventSeq(this.tenantId)
+      return
+    }
+    const prunedThrough = await tx.getEventsPrunedThrough(this.tenantId)
+    if (this.lastEventSeq < prunedThrough) {
+      this.buckets.clear()
+      this.loaded.clear()
+      this.lastEventSeq = await tx.getLatestEventSeq(this.tenantId)
+      return
+    }
+    const changedIds = new Set<string>()
+    for (;;) {
+      const events = await tx.listEvents({ tenantId: this.tenantId, afterSeq: this.lastEventSeq, limit: 500 })
+      for (const ev of events) {
+        this.lastEventSeq = ev.seq
+        if (EXPECTATION_EVENTS.has(ev.type)) {
+          changedIds.add(ev.subjectId)
+        }
+      }
+      if (events.length < 500) break
+    }
+    if (changedIds.size === 0) return
+
+    const ids = [...changedIds]
+    const reloaded = await tx.listExpectations({ tenantId: this.tenantId, ids })
+    const sums = reloaded.length === 0 ? new Map<string, bigint>() : await tx.sumAllocations({ tenantId: this.tenantId, expectationIds: reloaded.map((e) => e.id) })
+    const byId = new Map(reloaded.map((e) => [e.id, e]))
+
+    for (const id of ids) {
+      for (const bucket of this.buckets.values()) {
+        bucket.delete(id)
+      }
+      const exp = byId.get(id)
+      if (exp !== undefined && (exp.status === 'open' || exp.status === 'partially_paid')) {
+        const key = `${exp.account}\0${exp.direction}`
+        if (this.loaded.has(key)) {
+          let bucket = this.buckets.get(key)
+          if (!bucket) {
+            bucket = new Map()
+            this.buckets.set(key, bucket)
+          }
+          bucket.set(exp.id, { expectation: exp, remaining: remainingOf(exp, sums.get(exp.id)) })
+        }
+      }
     }
   }
-  add(await tx.listExpectations({ tenantId, account, direction, status: ['open', 'partially_paid'] }))
-  if (movement.muxedId !== null) add(await tx.listExpectations({ tenantId, muxedId: movement.muxedId }))
-  if (movement.memo?.type === 'id') add(await tx.listExpectations({ tenantId, muxedId: movement.memo.value }))
+
+  async openFor(tx: StoreTx, account: string, direction: Direction): Promise<Map<string, Candidate>> {
+    const key = `${account}\0${direction}`
+    if (!this.loaded.has(key)) {
+      const exps = await tx.listExpectations({
+        tenantId: this.tenantId,
+        account,
+        direction,
+        status: ['open', 'partially_paid'],
+      })
+      const sums = exps.length === 0
+        ? new Map<string, bigint>()
+        : await tx.sumAllocations({ tenantId: this.tenantId, expectationIds: exps.map((e) => e.id) })
+      const bucket = new Map<string, Candidate>()
+      for (const e of exps) {
+        bucket.set(e.id, { expectation: e, remaining: remainingOf(e, sums.get(e.id)) })
+      }
+      this.buckets.set(key, bucket)
+      this.loaded.add(key)
+    }
+    return this.buckets.get(key)!
+  }
+}
+
+async function candidatesFor(tx: StoreTx, movement: Movement, cache?: ExpectationCache): Promise<Candidate[]> {
+  const { tenantId, account, direction } = movement
+  const candidatesById = new Map<string, Candidate>()
+  const extraById = new Map<string, Expectation>()
+
+  if (cache !== undefined) {
+    const open = await cache.openFor(tx, account, direction)
+    for (const [id, c] of open) candidatesById.set(id, c)
+  } else {
+    const open = await tx.listExpectations({ tenantId, account, direction, status: ['open', 'partially_paid'] })
+    for (const e of open) extraById.set(e.id, e)
+  }
+
+  const addExtra = (list: readonly Expectation[]) => {
+    for (const e of list) {
+      // A muxed id only means something on its own base account.
+      if (e.status !== 'cancelled' && e.account === account && e.direction === direction && !candidatesById.has(e.id)) {
+        extraById.set(e.id, e)
+      }
+    }
+  }
+  if (movement.muxedId !== null) addExtra(await tx.listExpectations({ tenantId, muxedId: movement.muxedId }))
+  if (movement.memo?.type === 'id') addExtra(await tx.listExpectations({ tenantId, muxedId: movement.memo.value }))
   if (movement.memo?.type === 'text') {
     const normalized = normalizeReference(movement.memo.value)
-    if (normalized !== '') add(await tx.getExpectationsByNormalizedReference(tenantId, normalized))
+    if (normalized !== '') addExtra(await tx.getExpectationsByNormalizedReference(tenantId, normalized))
   }
 
-  const allocations = await tx.listAllocations({
-    tenantId,
-    expectationIds: [...found.keys()],
-  })
-  const allocationsByExpectation = new Map<string, typeof allocations>()
-  for (const allocation of allocations) {
-    allocationsByExpectation.set(allocation.expectationId, [
-      ...(allocationsByExpectation.get(allocation.expectationId) ?? []),
-      allocation,
-    ])
+  if (extraById.size > 0) {
+    const sums = await tx.sumAllocations({ tenantId, expectationIds: [...extraById.keys()] })
+    for (const e of extraById.values()) {
+      candidatesById.set(e.id, { expectation: e, remaining: remainingOf(e, sums.get(e.id)) })
+    }
   }
-
-  const candidates: Candidate[] = []
-  for (const expectation of found.values()) {
-    const paid = sumAmounts(
-      (allocationsByExpectation.get(expectation.id) ?? []).map((a) => a.amount),
-      expectation.amount,
-    )
-    candidates.push({ expectation, remaining: expectation.amount.subtract(paid) })
-  }
-  return candidates
+  return [...candidatesById.values()]
 }
 
 type Outcome = 'allocated' | 'partial' | 'ignored' | 'skipped' | ExceptionCode
@@ -108,10 +220,11 @@ async function recogniseInternalTransfer(
   tx: StoreTx,
   movement: Movement,
   options: ReconcileOptions,
+  cache?: ExpectationCache,
 ): Promise<number | null> {
   if (movement.txHash === null || movement.kind !== 'transfer') return null
   const tenantId = movement.tenantId
-  if ((await candidatesFor(tx, movement)).length > 0) return null
+  if ((await candidatesFor(tx, movement, cache)).length > 0) return null
   if ((await tx.listAllocations({ tenantId, movementId: movement.id })).length > 0) return null
   if ((await tx.listInternalTransferLinks({ tenantId, movementIds: [movement.id] })).length > 0) return null
   const partners = (await tx.listMovements({ tenantId, txHash: movement.txHash })).filter(
@@ -129,7 +242,7 @@ async function recogniseInternalTransfer(
   )
   if (partners.length !== 1) return null
   const partner = partners[0]!
-  if ((await candidatesFor(tx, partner)).length > 0) return null
+  if ((await candidatesFor(tx, partner, cache)).length > 0) return null
   if ((await tx.listAllocations({ tenantId, movementId: partner.id })).length > 0) return null
   if ((await tx.listInternalTransferLinks({ tenantId, movementIds: [partner.id] })).length > 0) return null
 
@@ -159,16 +272,18 @@ async function reconcileOne(
   tenantId: string,
   id: string,
   options: ReconcileOptions,
+  cache?: ExpectationCache,
 ): Promise<{ outcome: Outcome; posted: number }> {
+  await cache?.sync(tx)
   const movement = await tx.getMovement(tenantId, id)
   if (movement === null || movement.disposition !== 'pending') return { outcome: 'skipped', posted: 0 }
-  const internal = await recogniseInternalTransfer(tx, movement, options)
+  const internal = await recogniseInternalTransfer(tx, movement, options, cache)
   if (internal !== null) return { outcome: 'ignored', posted: internal }
 
   let extraPostings = 0
   const outcome = await decideOne(tx, tenantId, id, options, () => {
     extraPostings++
-  })
+  }, cache)
   if (outcome === 'skipped') return { outcome, posted: 0 }
   return { outcome, posted: extraPostings + Number((await postMovement(tx, tenantId, id, options)) !== null) }
 }
@@ -179,6 +294,7 @@ async function decideOne(
   id: string,
   options: ReconcileOptions,
   onPost: () => void = () => {},
+  cache?: ExpectationCache,
 ): Promise<Outcome> {
   const movement = await tx.getMovement(tenantId, id)
   if (movement === null || movement.disposition !== 'pending') return 'skipped'
@@ -189,14 +305,14 @@ async function decideOne(
       movement,
       options,
       async (creditId) => {
-        await decideOne(tx, tenantId, creditId, options, onPost)
+        await decideOne(tx, tenantId, creditId, options, onPost, cache)
         if (await postMovement(tx, tenantId, creditId, options)) onPost()
       },
       onPost,
     )
   }
 
-  const candidates = await candidatesFor(tx, movement)
+  const candidates = await candidatesFor(tx, movement, cache)
   const decision = decide(movement, candidates, options)
   const decidedAt = new Date()
   const snapshot = snapshotDecision(movement, candidates, decision, options, decidedAt)
@@ -258,12 +374,24 @@ export async function reconcile(options: ReconcileOptions): Promise<ReconcileRep
   const exceptions: Partial<Record<ExceptionCode, number>> = {}
   const errors: { movementId: string; error: Error }[] = []
 
+  const cache = new ExpectationCache(tenantId)
+
   for (const { id } of pending) {
     try {
-      const { outcome, posted } = await store.transaction((tx) => reconcileOne(tx, tenantId, id, options))
-      journalEntries += posted
-      if (outcome in counts) counts[outcome as keyof typeof counts] += 1
-      else exceptions[outcome as ExceptionCode] = (exceptions[outcome as ExceptionCode] ?? 0) + 1
+      let result: { outcome: Outcome; posted: number }
+      try {
+        result = await store.transaction((tx) => reconcileOne(tx, tenantId, id, options, cache))
+      } catch (err) {
+        if (err instanceof ConstraintError && RETRYABLE_ALLOCATION_CONSTRAINTS.has(err.constraint)) {
+          cache.invalidate()
+          result = await store.transaction((tx) => reconcileOne(tx, tenantId, id, options, cache))
+        } else {
+          throw err
+        }
+      }
+      journalEntries += result.posted
+      if (result.outcome in counts) counts[result.outcome as keyof typeof counts] += 1
+      else exceptions[result.outcome as ExceptionCode] = (exceptions[result.outcome as ExceptionCode] ?? 0) + 1
     } catch (err) {
       errors.push({ movementId: id, error: err instanceof Error ? err : new Error(String(err)) })
     }

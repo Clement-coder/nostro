@@ -59,6 +59,7 @@ import {
   assertValidNewException,
   assertValidNewExpectation,
   assertValidNewMovement,
+  ValidationError,
 } from '../model/index.js'
 import type {
   AccountOpeningQuery,
@@ -68,6 +69,7 @@ import type {
   ExportBatch,
   NewExportBatch,
   AllocationQuery,
+  SumAllocationsQuery,
   ExceptionQuery,
   ExpectationQuery,
 
@@ -77,7 +79,6 @@ import type {
   MovementConflict,
   MovementQuery,
   Resolution,
-  Store,
   StoreReader,
   StoreTx,
 } from './store.js'
@@ -114,6 +115,10 @@ import type {
 import { DELIVERY_ATTEMPT_LIMIT, DELIVERY_ATTEMPT_TTL_MS } from './delivery.js'
 import { exceptionChanged, expectationAmended, expectationChanged, expectationCreated, journalPosted, movementDecided, movementRecorded } from './events.js'
 import { expectationReferenceKeys } from '../matching/reference.js'
+import type { DumpRecord, LoadableStore } from './dump.js'
+import { eventSeqMapper, isOutboxCursor, oldestFirst, verifyLoadedMovements } from './dump.js'
+import type { RemoveTenantInput, TenantAdminStore, TenantRemovalRecord, TenantSummary } from './tenants.js'
+import { assertNoRemovalBlockers, validateRemoveTenantInput } from './tenants.js'
 
 export interface MemoryStoreOptions {
   /** Id generator. Defaults to `crypto.randomUUID()`; inject one for deterministic tests. */
@@ -395,6 +400,18 @@ abstract class MemoryReader implements StoreReader {
       out.push(a)
     }
     return out
+  }
+
+  async sumAllocations(q: SumAllocationsQuery): Promise<Map<string, bigint>> {
+    this.check()
+    const totals = new Map<string, bigint>()
+    if (q.expectationIds.length === 0) return totals
+    const ids = new Set(q.expectationIds)
+    for (const a of this.snapshot().allocations.values()) {
+      if (a.tenantId !== q.tenantId || !ids.has(a.expectationId)) continue
+      totals.set(a.expectationId, (totals.get(a.expectationId) ?? 0n) + a.amount.raw)
+    }
+    return totals
   }
 
   async getDecision(tenantId: string, movementId: string): Promise<DecisionRecord | null> {
@@ -1078,7 +1095,37 @@ class MemoryTx extends MemoryReader implements StoreTx {
     return next
   }
 
+  async insertExpectations(batch: readonly NewExpectation[]): Promise<Expectation[]> {
+    this.check()
+    for (let i = 0; i < batch.length; i++) {
+      try {
+        assertValidNewExpectation(batch[i]!)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (err instanceof ValidationError) throw new ValidationError(`expectation at index ${i}`, msg)
+        throw new Error(`expectation at index ${i}: ${msg}`)
+      }
+    }
+    const out: Expectation[] = []
+    for (let i = 0; i < batch.length; i++) {
+      try {
+        out.push(await this.insertExpectationSingle(batch[i]!))
+      } catch (err) {
+        if (err instanceof ConstraintError) {
+          throw new ConstraintError(err.constraint, `expectation at index ${i}: ${err.message}`)
+        }
+        throw err
+      }
+    }
+    return out
+  }
+
   async insertExpectation(n: NewExpectation): Promise<Expectation> {
+    const [created] = await this.insertExpectations([n])
+    return created!
+  }
+
+  private async insertExpectationSingle(n: NewExpectation): Promise<Expectation> {
     this.check()
     assertValidNewExpectation(n)
     const refKey = key(n.tenantId, n.reference)
@@ -1377,7 +1424,7 @@ class MemoryTx extends MemoryReader implements StoreTx {
   }
 }
 
-export class MemoryStore extends MemoryReader implements Store {
+export class MemoryStore extends MemoryReader implements LoadableStore, TenantAdminStore {
   private committed: State = emptyState()
   private tail: Promise<unknown> = Promise.resolve()
   private readonly ids: () => string
@@ -1394,6 +1441,7 @@ export class MemoryStore extends MemoryReader implements Store {
   }
 
   private readonly exportBatches = new Map<string, ExportBatch[]>()
+  private readonly tenantRemovals: TenantRemovalRecord[] = []
 
   async exportGetMark(tenantId: string, destination: string): Promise<string | null> {
     const list = this.exportBatches.get(key(tenantId, destination)) ?? []
@@ -1445,6 +1493,403 @@ export class MemoryStore extends MemoryReader implements Store {
     // The next transaction waits for this one whether it commits or not.
     this.tail = run.catch(() => undefined)
     return run
+  }
+
+  async loadRecords(
+    tenantId: string,
+    records: AsyncIterable<DumpRecord> | Iterable<DumpRecord>,
+  ): Promise<Record<string, number>> {
+    return this.transaction(async (tx) => {
+      const mtx = tx as MemoryTx
+      const draft = mtx.draft
+      const hasTenant =
+        [...draft.movements.values()].some((r) => r.tenantId === tenantId) ||
+        [...draft.expectations.values()].some((r) => r.tenantId === tenantId) ||
+        [...draft.exceptions.values()].some((r) => r.tenantId === tenantId) ||
+        [...draft.events.values()].some((r) => r.tenantId === tenantId) ||
+        [...draft.journal.values()].some((r) => r.tenantId === tenantId) ||
+        [...draft.entities.values()].some((r) => r.tenantId === tenantId) ||
+        [...draft.watched.values()].some((r) => r.tenantId === tenantId)
+      if (hasTenant) {
+        throw new Error(`Tenant ${tenantId} already exists and has records; load refuses non-empty tenants.`)
+      }
+
+      const counts: Record<string, number> = {}
+      const eventSeqMap = new Map<number, number>()
+      const journalSeqMap = new Map<number, number>()
+      const deferredCursors: { network: string; source: string; account: string; value: string }[] = []
+      const deferredAttempts: Extract<DumpRecord, { kind: 'delivery_attempt' }>['data'][] = []
+      const deferredRewinds: Extract<DumpRecord, { kind: 'rewind' }>['data'][] = []
+      const deferredBatches: Extract<DumpRecord, { kind: 'export_batch' }>['data'][] = []
+      let deferredPruneThrough: number | null = null
+
+      for await (const rec of records) {
+        counts[rec.kind] = (counts[rec.kind] ?? 0) + 1
+        switch (rec.kind) {
+          case 'entity':
+            draft.entities.set(entityKey({ tenantId, id: rec.data.id }), Object.freeze({ ...rec.data, tenantId }))
+            break
+          case 'account_entity':
+            draft.accountEntities.set(
+              accountEntityKey({ tenantId, network: rec.data.network, account: rec.data.account }),
+              Object.freeze({ ...rec.data, tenantId }),
+            )
+            break
+          case 'account_opening':
+            draft.accountOpenings.set(
+              openingKey({ tenantId, network: rec.data.network, account: rec.data.account }),
+              Object.freeze({ ...rec.data, tenantId }),
+            )
+            break
+          case 'watched_account':
+            draft.watched.set(
+              key(tenantId, rec.data.account),
+              Object.freeze({ ...rec.data, tenantId }),
+            )
+            break
+          case 'sync_state':
+            draft.syncState.set(
+              key(tenantId, rec.data.network, rec.data.source, rec.data.account),
+              Object.freeze({ ...rec.data, tenantId }),
+            )
+            break
+          case 'schedule':
+            draft.schedules.set(rec.data.id, Object.freeze({ ...rec.data, tenantId }))
+            break
+          case 'expectation': {
+            const newSeq = ++draft.seq
+            const exp = Object.freeze({ ...rec.data, tenantId, seq: newSeq })
+            draft.expectations.set(exp.id, exp)
+            draft.expectationRefs.set(key(tenantId, exp.reference), exp.id)
+            addReferenceKeys(draft, exp)
+            break
+          }
+          case 'movement': {
+            const newSeq = ++draft.seq
+            const mov = Object.freeze({ ...rec.data, tenantId, seq: newSeq })
+            draft.movements.set(mov.id, mov)
+            draft.movementKeys.set(movementKey(mov), mov.id)
+            break
+          }
+          case 'allocation': {
+            const newSeq = ++draft.seq
+            const alloc = Object.freeze({ ...rec.data, tenantId, seq: newSeq })
+            draft.allocations.set(alloc.id, alloc)
+            break
+          }
+          case 'exception': {
+            const newSeq = ++draft.seq
+            const ex = Object.freeze({ ...rec.data, tenantId, seq: newSeq })
+            draft.exceptions.set(ex.id, ex)
+            break
+          }
+          case 'decision': {
+            const newSeq = ++draft.seq
+            draft.decisions.set(decisionKey(tenantId, rec.data.movementId), Object.freeze({ ...rec.data, tenantId, seq: newSeq }))
+            break
+          }
+          case 'internal_transfer_link':
+            {
+              const link = Object.freeze({ ...rec.data, tenantId })
+              draft.internalTransferLinks.set(internalTransferKey(link), link)
+            }
+            break
+          case 'refund_link':
+            draft.refunds.set(rec.data.id, Object.freeze({ ...rec.data, tenantId }))
+            break
+          case 'movement_valuation':
+            draft.valuations.set(`${tenantId}:${rec.data.movementId}`, Object.freeze({ ...rec.data, tenantId }))
+            break
+          case 'journal_period':
+            draft.periodActions = [
+              ...draft.periodActions,
+              Object.freeze({ tenantId, action: 'close', through: copyDate(rec.data.through), note: rec.data.note, reason: null, at: copyDate(rec.data.closedAt) }),
+            ]
+            break
+          case 'journal_entry': {
+            const newSeq = ++draft.journalSeq
+            journalSeqMap.set(rec.data.seq, newSeq)
+            const entry = Object.freeze({ ...rec.data, tenantId, seq: newSeq })
+            draft.journal.set(entry.id, entry)
+            if (entry.movementId !== null) {
+              draft.journalByMovement.set(entry.movementId, [...(draft.journalByMovement.get(entry.movementId) ?? []), entry.id])
+            }
+            break
+          }
+          case 'export_batch':
+            deferredBatches.push(rec.data)
+            break
+          case 'accrual_mode':
+            // The memory store has no accrual mode (accrualGetMode is always false), so it cannot hold this tenant faithfully.
+            if (rec.data.enabled) throw new Error(`Tenant ${tenantId} uses accrual mode, which the memory store does not support.`)
+            break
+          case 'event': {
+            const newSeq = ++draft.eventSeq
+            eventSeqMap.set(rec.data.seq, newSeq)
+            draft.events.set(rec.data.id, Object.freeze({ ...rec.data, tenantId, seq: newSeq }))
+            break
+          }
+          case 'event_prune_state':
+            deferredPruneThrough = rec.data.prunedThrough
+            break
+          case 'cursor':
+            deferredCursors.push(rec.data)
+            break
+          case 'delivery_attempt':
+            deferredAttempts.push(rec.data)
+            break
+          case 'rewind':
+            deferredRewinds.push(rec.data)
+            break
+        }
+      }
+
+      const mapEventSeq = eventSeqMapper(eventSeqMap)
+
+      if (deferredPruneThrough !== null) {
+        draft.eventPrunedThrough.set(tenantId, mapEventSeq(deferredPruneThrough))
+      }
+      for (const c of deferredCursors) {
+        const val = isOutboxCursor(c) ? String(mapEventSeq(Number(c.value))) : c.value
+        draft.cursors.set(key(tenantId, c.network, c.source, c.account), val)
+      }
+      for (const a of oldestFirst(deferredAttempts)) {
+        const newSeq = ++draft.deliveryAttemptSeq
+        draft.deliveryAttempts.set(a.id, Object.freeze({ ...a, tenantId, seq: newSeq, eventSeq: mapEventSeq(a.eventSeq) }))
+      }
+      for (const r of oldestFirst(deferredRewinds)) {
+        draft.rewinds.set(r.id, Object.freeze({ ...r, tenantId, seq: ++draft.rewindSeq, fromSeq: mapEventSeq(r.fromSeq), toSeq: mapEventSeq(r.toSeq) }))
+      }
+      await verifyLoadedMovements(tx, tenantId)
+      // Export batches live outside the transactional state, so record them only once the load has verified.
+      for (const b of deferredBatches) {
+        const k = key(tenantId, b.destination)
+        const list = this.exportBatches.get(k) ?? []
+        const mapped = {
+          ...b,
+          firstSeq: journalSeqMap.get(b.firstSeq) ?? b.firstSeq,
+          lastSeq: journalSeqMap.get(b.lastSeq) ?? b.lastSeq,
+          totals: { ...b.totals },
+        }
+        this.exportBatches.set(k, [...list, mapped])
+      }
+
+      return counts
+    })
+  }
+
+  async listTenants(): Promise<TenantSummary[]> {
+    const s = this.committed
+    const stats = new Map<string, { movements: number; journalEntries: number; openExceptions: number; first: number | null; last: number | null }>()
+    const touch = (tenantId: string, at?: Date | null) => {
+      let entry = stats.get(tenantId)
+      if (entry === undefined) {
+        entry = { movements: 0, journalEntries: 0, openExceptions: 0, first: null, last: null }
+        stats.set(tenantId, entry)
+      }
+      if (at !== undefined && at !== null) {
+        const ms = at.getTime()
+        if (entry.first === null || ms < entry.first) entry.first = ms
+        if (entry.last === null || ms > entry.last) entry.last = ms
+      }
+      return entry
+    }
+
+    for (const r of s.movements.values()) {
+      const e = touch(r.tenantId, r.createdAt)
+      e.movements += 1
+    }
+    for (const r of s.journal.values()) {
+      const e = touch(r.tenantId, r.postedAt)
+      e.journalEntries += 1
+    }
+    for (const r of s.exceptions.values()) {
+      const e = touch(r.tenantId, r.openedAt)
+      if (r.status === 'open') e.openExceptions += 1
+      if (r.resolvedAt !== null) touch(r.tenantId, r.resolvedAt)
+    }
+    for (const r of s.expectations.values()) {
+      touch(r.tenantId, r.createdAt)
+      touch(r.tenantId, r.updatedAt)
+    }
+    for (const r of s.allocations.values()) touch(r.tenantId, r.createdAt)
+    for (const r of s.decisions.values()) touch(r.tenantId, r.decidedAt)
+    for (const r of s.events.values()) touch(r.tenantId, r.createdAt)
+    for (const r of s.schedules.values()) touch(r.tenantId, r.createdAt)
+    for (const r of s.entities.values()) touch(r.tenantId, r.createdAt)
+    for (const r of s.accountEntities.values()) touch(r.tenantId, r.createdAt)
+    for (const r of s.accountOpenings.values()) touch(r.tenantId, r.createdAt)
+    for (const r of s.internalTransferLinks.values()) touch(r.tenantId, r.createdAt)
+    for (const r of s.refunds.values()) touch(r.tenantId, r.createdAt)
+    for (const r of s.valuations.values()) touch(r.tenantId, r.valuedAt)
+    for (const r of s.apiKeys.values()) touch(r.tenantId, r.createdAt)
+    for (const r of s.watched.values()) touch(r.tenantId, r.addedAt)
+    for (const r of s.syncState.values()) touch(r.tenantId, r.lastAttemptAt)
+    for (const r of s.deliveryAttempts.values()) touch(r.tenantId, r.at)
+    for (const r of s.rewinds.values()) touch(r.tenantId, r.at)
+    for (const r of s.periodActions) touch(r.tenantId, r.at)
+    for (const k of s.cursors.keys()) touch((JSON.parse(k) as string[])[0]!)
+    for (const t of s.eventPrunedThrough.keys()) touch(t)
+    for (const [k, list] of this.exportBatches) {
+      const [t] = JSON.parse(k) as [string, string]
+      for (const b of list) touch(t, b.createdAt)
+    }
+
+    return [...stats.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([tenantId, e]) => ({
+        tenantId,
+        movements: e.movements,
+        journalEntries: e.journalEntries,
+        openExceptions: e.openExceptions,
+        firstActivity: e.first === null ? null : new Date(e.first),
+        lastActivity: e.last === null ? null : new Date(e.last),
+      }))
+  }
+
+  async removeTenant(input: RemoveTenantInput): Promise<TenantRemovalRecord> {
+    validateRemoveTenantInput(input)
+    const { tenantId, actor, reason, dryRun } = input
+    const run = this.tail.then(async () => {
+      const draft = cloneState(this.committed)
+      const watchedAccounts = [...draft.watched.values()]
+        .filter((w) => w.tenantId === tenantId)
+        .map((w) => w.account)
+        .sort()
+      const activeApiKeys = [...draft.apiKeys.values()]
+        .filter((k) => k.tenantId === tenantId && k.revokedAt === null)
+        .map((k) => ({ id: k.id, label: k.label }))
+        .sort((a, b) => a.id.localeCompare(b.id))
+      const blockers = { watchedAccounts, activeApiKeys }
+
+      const counts: Record<string, number> = {}
+      const addCount = (table: string, n: number) => {
+        counts[table] = n
+      }
+      const dropMapValues = <V extends { readonly tenantId: string }>(table: string, map: Map<string, V>) => {
+        let n = 0
+        for (const [k, v] of map) {
+          if (v.tenantId === tenantId) {
+            map.delete(k)
+            n += 1
+          }
+        }
+        addCount(table, n)
+      }
+      const dropMapByTenantPrefix = <V>(table: string, map: Map<string, V>) => {
+        let n = 0
+        for (const k of map.keys()) {
+          const [t] = JSON.parse(k) as string[]
+          if (t === tenantId) {
+            map.delete(k)
+            n += 1
+          }
+        }
+        addCount(table, n)
+      }
+
+      let journalLines = 0
+      for (const j of draft.journal.values()) {
+        if (j.tenantId === tenantId) journalLines += j.lines.length
+      }
+      addCount('journal_lines', journalLines)
+
+      const removedMovementIds = new Set<string>()
+      for (const m of draft.movements.values()) {
+        if (m.tenantId === tenantId) removedMovementIds.add(m.id)
+      }
+      for (const mid of removedMovementIds) draft.journalByMovement.delete(mid)
+
+      dropMapValues('journal_entries', draft.journal)
+      const beforePeriod = draft.periodActions.length
+      draft.periodActions = draft.periodActions.filter((p) => p.tenantId !== tenantId)
+      addCount('journal_period_actions', beforePeriod - draft.periodActions.length)
+      dropMapValues('refund_links', draft.refunds)
+      dropMapValues('internal_transfer_links', draft.internalTransferLinks)
+      dropMapValues('movement_valuations', draft.valuations)
+      dropMapValues('decisions', draft.decisions)
+      dropMapValues('allocations', draft.allocations)
+      dropMapValues('exceptions', draft.exceptions)
+
+      let refIndexCount = 0
+      for (const [k, ids] of draft.expectationKeys) {
+        const [t] = JSON.parse(k) as string[]
+        if (t === tenantId) {
+          refIndexCount += ids.length
+          draft.expectationKeys.delete(k)
+        }
+      }
+      addCount('expectation_reference_index', refIndexCount)
+      dropMapByTenantPrefix('__expectation_refs__', draft.expectationRefs)
+      delete counts['__expectation_refs__']
+      dropMapByTenantPrefix('__movement_keys__', draft.movementKeys)
+      delete counts['__movement_keys__']
+
+      dropMapValues('movements', draft.movements)
+      dropMapValues('expectations', draft.expectations)
+      dropMapValues('schedules', draft.schedules)
+      dropMapValues('account_entities', draft.accountEntities)
+      dropMapValues('entities', draft.entities)
+      dropMapValues('account_openings', draft.accountOpenings)
+      dropMapValues('events', draft.events)
+      const hadPrune = draft.eventPrunedThrough.delete(tenantId)
+      addCount('event_prune_state', hadPrune ? 1 : 0)
+      dropMapValues('webhook_delivery_attempts', draft.deliveryAttempts)
+      dropMapValues('webhook_rewinds', draft.rewinds)
+      dropMapByTenantPrefix('cursors', draft.cursors)
+
+      let batchCount = 0
+      const batchKeysToDelete: string[] = []
+      for (const [k, list] of this.exportBatches) {
+        const [t] = JSON.parse(k) as [string, string]
+        if (t === tenantId) {
+          batchCount += list.length
+          batchKeysToDelete.push(k)
+        }
+      }
+      addCount('export_batches', batchCount)
+      addCount('exports', 0)
+      addCount('accrual_modes', 0)
+      dropMapValues('sync_state', draft.syncState)
+      dropMapValues('watched_accounts', draft.watched)
+      dropMapValues('api_keys', draft.apiKeys)
+
+      const now = this.now()
+      const id = this.ids()
+      if (dryRun) {
+        return {
+          id,
+          tenantId,
+          removedAt: now,
+          actor,
+          reason,
+          counts,
+          blockers,
+        }
+      }
+
+      assertNoRemovalBlockers(tenantId, blockers)
+
+      const record: TenantRemovalRecord = Object.freeze({
+        id,
+        tenantId,
+        removedAt: now,
+        actor,
+        reason,
+        counts: Object.freeze({ ...counts }),
+      })
+      for (const k of batchKeysToDelete) this.exportBatches.delete(k)
+      this.committed = draft
+      this.tenantRemovals.push(record)
+      return record
+    })
+    this.tail = run.catch(() => undefined)
+    return run
+  }
+
+  /** Audit records written by `removeTenant()`. */
+  listTenantRemovals(): readonly TenantRemovalRecord[] {
+    return this.tenantRemovals.map((r) => ({ ...r, counts: { ...r.counts } }))
   }
 
   async close(): Promise<void> {}

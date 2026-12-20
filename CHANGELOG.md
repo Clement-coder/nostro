@@ -5,9 +5,20 @@ before 1.0, a minor version may change the API.
 
 ## Unreleased
 
-- **`--in-reporting-currency` export for CSV, QuickBooks and Xero.** `nostro export --in-reporting-currency --asset <reporting-asset>` converts every journal entry to one reporting currency using the valuations stored by `valueMovements()`. Each entry is rounded independently to 2 decimal places (or `--decimals`) with largest-remainder distribution so debits equal credits in the reporting currency without a rounding account. The CSV gains five new columns: `reporting_asset`, `reporting_debit`, `reporting_credit`, `price`, and `price_source`. Manual entries, openings and account moves without a valuation need `--price <ASSET>=<decimal>` for each foreign asset; these lines show `manual` in `price_source`. In QuickBooks and Xero mode, reporting amounts replace the original amounts, the description gains the original amount and asset, and the single-asset restriction is lifted. `GET /v1/journal.csv?inReportingCurrency=true` gives the CSV form (#221).
-- **Breaking: `value` column is now the line's proportional share.** The `value` column in the standard CSV now contains each line's share of the stored valuation (proportional to its amount within the entry), not the total valuation for the whole movement. A new `value_asset` column follows it. Exports without valuations are unaffected (both columns are empty).
-
+- **Stellar RPC source for SEP-41 token movements.** `RpcTokenEventsSource` reads `getEvents` from
+  a Stellar RPC endpoint, decodes base64 XDR without a new runtime dependency, and normalises
+  `transfer`, `mint`, `burn` and `clawback` events into the same `Movement` records as Horizon. It is
+  reusable across accounts, refuses more than 25 tokens (five contracts per filter, five filters per
+  request), skips SAC/SEP-11 asset events that Horizon already records, and fails closed on an
+  unreadable value. `StellarRpcClient`, `FakeRpc`, the `scval` helpers and the normaliser are public.
+  `nostro sync` and `nostro serve` take `--rpc <url>` and repeatable `--token C...:<decimals>`
+  (environment: `NOSTRO_RPC_URL`, `NOSTRO_TOKENS`). Recorded testnet fixtures live in `fixtures/rpc/`.
+- **Public API contract reports.** `contracts/` tracks deterministic reports for published package
+  TypeScript entrypoints (including core subpaths), the server OpenAPI document, webhook event/payload
+  shapes, and CLI commands/options/JSON error envelope. `pnpm contracts:generate` regenerates and
+  `pnpm contracts:check` fails on drift; CI and release run the check. Contract-changing PRs need a
+  changelog entry, and removals/narrowings require the `breaking` label.
+- **Security model and checks.** Rewrote `SECURITY.md` with supported versions and a per-component threat model (library/API/webhooks/CLI/container) with claim IDs linked to executable tests or static checks. Added `scripts/check-security-claims.mjs` (wired into CI) to verify claim links and static security invariants, plus targeted tests for core signing-surface absence and API key constant-time comparison. Updated `scripts/smoke-image.sh` to match the real container contract (`NOSTRO_API_KEYS`, port 8080, migrate/serve/health/401/clean stop).
 - **Breaking: the rounding account is `equity:rounding`.** `ROUNDING_ACCOUNT` was `Equity:Rounding`,
   which `kindFromPrefix()` did not recognise. Map `equity:rounding` in QuickBooks and Xero account
   maps. `--decimals` now gives each entry one rounded form in every export: the carry is kept per

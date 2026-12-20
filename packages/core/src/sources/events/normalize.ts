@@ -128,8 +128,8 @@ export function normalizeTokenEvents(
       }
 
       case 'mint': {
-        // topics: ["mint", admin, to]
-        const to = ev.topics[2]
+        // topics: ["mint", to] (CAP-67) or ["mint", admin, to] (older events)
+        const to = ev.topics.length >= 3 ? ev.topics[2] : ev.topics[1]
         if (to === undefined) {
           throw new UnknownEventError(ev, `mint event ${ev.id} missing to topic`)
         }
@@ -152,8 +152,8 @@ export function normalizeTokenEvents(
       }
 
       case 'clawback': {
-        // topics: ["clawback", admin, from]
-        const from = ev.topics[2]
+        // topics: ["clawback", from] (CAP-67) or ["clawback", admin, from]
+        const from = ev.topics.length >= 3 ? ev.topics[2] : ev.topics[1]
         if (from === undefined) {
           throw new UnknownEventError(ev, `clawback event ${ev.id} missing from topic`)
         }
