@@ -74,6 +74,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r typecheck
       - run: pnpm -r build
+      - run: node scripts/check-api-contracts.mjs check
       - run: pnpm test
       - run: node scripts/check-packages.mjs
 

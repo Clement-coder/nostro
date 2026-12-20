@@ -26,6 +26,7 @@ await store.migrate()
   entry's lines before its `journal_entries` row (the line foreign key is deferrable). A connection
   without the aggregates fails closed: it cannot post a journal entry.
 - `synchronous = FULL`: a committed transaction survives power loss.
+- **Schema integrity:** Every applied migration is stored with its SHA-256 checksum in `migrations`. `migrate()` and the first `transaction()` refuse a newer database with `SchemaVersionError`, and `migrate()` refuses an edited migration with `SchemaChecksumError`. `store.checkSchema()` (and `nostro migrate --check`) compares tables, columns, indexes, constraints and triggers against a fresh migration without modifying anything.
 
 **Use one `SqliteStore` per database file per process.** better-sqlite3 is synchronous, so two
 instances in one process would wait on each other's write lock inside SQLite with no way to yield.

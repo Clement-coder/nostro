@@ -31,6 +31,19 @@ for (const source of [
 }
 ```
 
+SEP-41 contract-token events come from Stellar RPC instead. The same `sync()` loop accepts that
+source, and one instance can watch the token for several accounts:
+
+```ts
+import { RpcTokenEventsSource, StellarRpcClient } from '@nostro-labs/nostro'
+
+const source = new RpcTokenEventsSource({
+  client: new StellarRpcClient({ url: 'https://soroban-testnet.stellar.org' }),
+  network: 'testnet',
+  tokens: [{ id: 'C...', decimals: 7 }],
+})
+```
+
 `sync()` is bounded and resumable. The cursor advances in the same transaction as the movements it
 covers, so a crash can never skip or double-apply a batch.
 

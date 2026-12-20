@@ -151,29 +151,91 @@ One row per journal line, RFC 4180 with CRLF line endings. Columns: `entry_id`, 
 
 - Amounts are exact decimal strings, never floats, even beyond 64 bits.
 - `from` / `to` select by effective date: `from` inclusive, `to` exclusive.
+- `--decimals <n>` rounds; see Rounding below.
 - Text that a spreadsheet would run as a formula (starting with `=`, `+`, `-`, `@` or a tab) is
   prefixed with `'`. References and account codes come from users, and these files get opened in
   spreadsheets. Payment memo text, which the payer controls, is never written.
 
-`nostro export --format ofx --account assets:stellar:public:G... --asset USDC:GA5Z... --currency USD
---from 2026-10-01 --to 2026-11-01` writes an OFX 2.2 bank statement for one wallet and asset. It
-contains only cash lines on that account, with credits positive and debits negative. `FITID` is a
-stable SHA-256 of tenant, account, asset, entry and line number, so importing the same range twice
-does not duplicate rows. `CURDEF` must be an ISO 4217 code; pass `--currency` unless the asset code
-itself is one. The same statement is available from code as `walletStatement()` and `renderOfx()`.
+### Rounding (`--decimals`)
 
-`nostro export --format quickbooks --account-map accounts.json` writes the QuickBooks Online
-journal-entry columns `Journal No.`, `Journal Date`, `Account Name`, `Debits`, `Credits` and
-`Description`. Each entry has one journal number, and every account code must be mapped to an
-existing QuickBooks account name. Since nostro has no price feed, the export refuses more than one
-asset; use an organisation whose home currency treats the exported asset 1:1.
+`nostro export --decimals 2` (CSV, QuickBooks and Xero; the last two default to 2) writes amounts
+for a system that holds two decimals. The rule:
 
-`nostro export --format xero --account-map accounts.json` writes manual-journal rows grouped by a
-unique `Narration` and `Date`, with `AccountCode`, `Description`, `TaxRate`, `Debit` and `Credit`.
-It refuses unmapped accounts, mixed assets and files over 300 lines. The account map targets
-existing Xero account codes. `--tax-rate` selects a tax-rate name already configured in Xero
-(default `No Tax`); nostro does not infer tax treatment. Export one asset at a time to an
-organisation whose base currency treats it 1:1.
+- **One rounded form per entry.** An entry's rounded lines depend only on the entries with a lower
+  `seq`, whatever their date or entity. Every export reads the journal from the start up to the
+  last entry it needs, rounds each entry in `seq` order, and only then applies `--from`, `--to`,
+  `--entity` and `--asset`. So twelve monthly files add up to the year file, line for line. The cost
+  is a full read for late ranges; memory grows with the number of accounts, not entries. Nothing is
+  stored.
+- **The fraction is carried** per account, asset and entity: each account's exported balance stays
+  within one minor unit (0.01) of its exact balance. A 0.00001 XLM network fee is written as 0.00
+  until enough fees add up to a cent.
+- **Entries balance.** Units are moved between an entry's lines so it still balances. If an
+  entity's lines balance before rounding, they balance after it, on their own.
+- **The remainder** that no line can take without leaving its account more than a unit out goes to
+  `equity:rounding`, with the entity whose lines it balances (so `--entity` keeps it). It is an
+  equity account like any other `equity:` code. Map it in `--account-map` for QuickBooks and Xero
+  when it appears, and book it in the target system to an equity or rounding account (for example
+  QuickBooks "Opening Balance Equity" or a Xero "Rounding" account), clearing it to retained
+  earnings at year end if you prefer.
+
+Without `--decimals` the output is exact and byte-for-byte what it was before.
+
+### OFX
+
+`nostro export --format ofx --account G... --asset USDC:GA5Z... --currency USD --from 2026-10-01
+--to 2026-11-01` writes an OFX 2.2 (XML) bank statement for one wallet and asset. `--account` is the
+wallet's Stellar address; a full ledger code such as `assets:stellar:public:G...` is still accepted.
+If the address has records on two networks, pass `--network`. A wallet with no movements and no
+opening is an error (exit 1), not an empty statement.
+
+Cash lines are found by their `cash` role and the movement's account, so a custom chart works. The
+opening balance comes from the account opening (`nostro open`), if there is one. Credits are
+positive and debits negative.
+
+| Element | Written |
+|---|---|
+| Header | `<?xml ...?>` then `<?OFX OFXHEADER="200" VERSION="220" ...?>` (OFX 2.2 §2.2); every element has an end tag (§2.8.1) |
+| `ACCTID` (≤ 22) | last 8 characters of the address, `-`, 13 hex characters of SHA-256 over network, address and asset: two assets of one wallet import as two accounts |
+| `FITID` | SHA-256 of tenant, ledger account code, asset, entry and line number; unchanged from earlier versions, so a file imported before does not double |
+| `NAME` (≤ 32) | the invoice references from the movement's allocations, else a short counterparty (`GABC...WXYZ`) |
+| `MEMO` (≤ 255) | the transaction hash and the entry description |
+| `LEDGERBAL` | `BALAMT` and `DTASOF` |
+
+`CHECKNUM` is not written. Payer memo text is never written. `CURDEF` must be an ISO 4217 code; pass
+`--currency` unless the asset code itself is one. The same statement is available from code as
+`walletStatement()` and `renderOfx()`.
+
+### QuickBooks and Xero
+
+Every Stellar wallet pays fees in XLM, so a wallet's journal holds at least two assets. Neither
+product converts currencies on import, so export one asset per file with `--asset`:
+
+```sh
+nostro export --format quickbooks --asset USDC:GA5Z... --account-map qb.json --output qb.csv
+nostro export --format quickbooks --asset native --account-map qb.json --output qb-xlm.csv
+```
+
+Without `--asset`, more than one asset is refused, and the message names the assets found. The
+account map needs only the accounts in the output. Amounts are rounded to 2 decimals by default
+(see Rounding); `--decimals 7` keeps them exact.
+
+`--format quickbooks` writes the QuickBooks Online journal-entry columns `Journal No.`,
+`Journal Date`, `Account Name`, `Debits`, `Credits` and `Description`. `Journal No.` is `N` and the
+entry's `seq` (QuickBooks holds 21 characters; the entry id has 36), unique and stable. Intuit asks
+for files of fewer than 1,000 rows, so a file holds at most 998 lines and the header.
+
+`--format xero` writes manual-journal rows grouped by a unique `Narration` and `Date`, with
+`AccountCode`, `Description`, `TaxRate`, `Debit` and `Credit`. A file holds at most 300 lines.
+`--tax-rate` selects a tax-rate name already configured in Xero (default `No Tax`); nostro does not
+infer tax treatment.
+
+A longer export is split: `--output qb.csv` writes `qb-1.csv`, `qb-2.csv` and so on, each with its
+header. An entry is never cut in two, and one that alone exceeds the limit is an error. Either all
+files are written or none; `--force` overwrites all of them. To stdout, an export that needs more
+than one file is refused.
+
+### Beancount
 
 `nostro export --format beancount --commodity-map assets.json` writes Beancount ledger text.
 Account codes are converted to Beancount capitalization only when every component is valid;
@@ -181,6 +243,41 @@ unconvertible custom codes are errors. The commodity map must use each full asse
 issuer, as its key, and must map distinct assets to distinct uppercase commodity names. The output
 includes one `open` directive per used account and keeps exact amounts and movement, transaction
 hash and expectation references as metadata.
+
+### Destinations and batches
+
+`--destination <name>` sends each entry to an accounting system once. Each run writes the next
+numbered batch: every entry not yet in an earlier batch, whatever its date, so a backdated
+correction or a late movement is never skipped.
+
+```sh
+nostro export --destination books --format beancount --commodity-map assets.json --output b1.beancount
+# ... later
+nostro export --destination books --format beancount --commodity-map assets.json --output b2.beancount
+nostro export --batches --destination books --json
+nostro export --destination books --batch 1 --commodity-map assets.json --output b1-again.beancount
+```
+
+- A batch records tenant, destination, number, format, first and last `seq`, entity, line count,
+  debit totals per asset, the file's SHA-256 and when it was made (table `export_batches`, in every
+  store). Marks from before batches became batch 0.
+- The batch is claimed in one statement (a compare-and-set on its number, so on the last seq) after
+  the file is complete in a temporary file and before it is put in place. Of two exports started
+  together, one claims the entries; the other exports what is left, or nothing.
+- If the write fails after the claim, nothing is lost: the command prints the `--batch <n>` command
+  that writes that batch again.
+- `--from` and `--to` are refused with `--destination`. The format and `--entity` are fixed by the
+  first batch; a different one later is refused.
+- `--batch <n>` writes a batch again, byte for byte. If its checksum differs (a valuation was added
+  since, for example) it still writes the file, says so and exits 1.
+- `--batches` lists batches (of one destination, or all), as CSV or with `--json`.
+- A Beancount batch opens only accounts no earlier batch opened. If an entry is dated before an
+  account's open date in an earlier batch, the export fails and names the account. Joined batches
+  pass `bean-check`:
+
+```sh
+cat b1.beancount b2.beancount > all.beancount && bean-check all.beancount
+```
 
 For QuickBooks and Xero, `--account-map` names a JSON object mapping nostro account codes to the
 external account names or codes. For example:
