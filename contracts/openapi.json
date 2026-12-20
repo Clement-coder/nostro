@@ -311,6 +311,56 @@
           ],
           "type": "object"
         },
+        "AllocationReversedEvent": {
+          "additionalProperties": false,
+          "properties": {
+            "createdAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "data": {
+              "additionalProperties": false,
+              "properties": {
+                "allocation": {
+                  "$ref": "#/components/schemas/ReversedAllocation"
+                },
+                "expectation": {
+                  "$ref": "#/components/schemas/Expectation"
+                },
+                "movement": {
+                  "$ref": "#/components/schemas/Movement"
+                }
+              },
+              "required": [
+                "allocation",
+                "expectation",
+                "movement"
+              ],
+              "type": "object"
+            },
+            "id": {
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "subjectId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "allocation.reversed"
+            }
+          },
+          "required": [
+            "id",
+            "seq",
+            "type",
+            "subjectId",
+            "createdAt",
+            "data"
+          ],
+          "type": "object"
+        },
         "AmendExpectationBody": {
           "additionalProperties": false,
           "properties": {
@@ -933,6 +983,7 @@
               "type": "string"
             },
             "cadence": {
+              "description": "Daily, weekly or monthly. Monthly days 1–31 clamp to the last day of shorter months.",
               "type": "object"
             },
             "direction": {
@@ -942,9 +993,20 @@
               ],
               "type": "string"
             },
+            "dueAfterDays": {
+              "default": 0,
+              "maximum": 3650000,
+              "minimum": 0,
+              "type": "integer"
+            },
             "endAt": {
               "format": "date-time",
               "type": "string"
+            },
+            "expiresAfterDays": {
+              "maximum": 3650000,
+              "minimum": 0,
+              "type": "integer"
             },
             "memo": {
               "type": "object"
@@ -1110,6 +1172,7 @@
         "Event": {
           "discriminator": {
             "mapping": {
+              "allocation.reversed": "#/components/schemas/AllocationReversedEvent",
               "exception.dismissed": "#/components/schemas/ExceptionDismissedEvent",
               "exception.opened": "#/components/schemas/ExceptionOpenedEvent",
               "exception.resolved": "#/components/schemas/ExceptionResolvedEvent",
@@ -1136,6 +1199,9 @@
             },
             {
               "$ref": "#/components/schemas/ExpectationCancelledEvent"
+            },
+            {
+              "$ref": "#/components/schemas/AllocationReversedEvent"
             },
             {
               "$ref": "#/components/schemas/ExpectationAmendedEvent"
@@ -1604,6 +1670,19 @@
             },
             "reference": {
               "type": "string"
+            },
+            "scheduleId": {
+              "type": "string"
+            },
+            "schedulePeriod": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "seq": {
               "type": "integer"
@@ -3054,6 +3133,73 @@
           ],
           "type": "object"
         },
+        "ReversedAllocation": {
+          "additionalProperties": false,
+          "properties": {
+            "amount": {
+              "pattern": "^[0-9]+(\\.[0-9]+)?$",
+              "type": "string"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "createdAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "decision": {
+              "anyOf": [
+                {},
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "expectationId": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "movementId": {
+              "type": "string"
+            },
+            "reversalReason": {
+              "type": "string"
+            },
+            "reversedAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "strategy": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "movementId",
+            "expectationId",
+            "amount",
+            "asset",
+            "strategy",
+            "score",
+            "decision",
+            "createdAt",
+            "reversedAt",
+            "reversalReason"
+          ],
+          "type": "object"
+        },
         "Rewind": {
           "additionalProperties": false,
           "properties": {
@@ -3237,6 +3383,7 @@
               "type": "string"
             },
             "cadence": {
+              "description": "Daily, weekly or monthly. Monthly days 1–31 clamp to the last day of shorter months.",
               "type": "object"
             },
             "createdAt": {
@@ -3249,6 +3396,12 @@
                 "debit"
               ],
               "type": "string"
+            },
+            "dueAfterDays": {
+              "default": 0,
+              "maximum": 3650000,
+              "minimum": 0,
+              "type": "integer"
             },
             "endAt": {
               "anyOf": [
@@ -3266,6 +3419,17 @@
                 {
                   "format": "date-time",
                   "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "expiresAfterDays": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
                 },
                 {
                   "type": "null"
@@ -3897,6 +4061,122 @@
             }
           ],
           "summary": "Stream allocations as CSV"
+        }
+      },
+      "/v1/allocations/{id}/reverse": {
+        "post": {
+          "operationId": "reverseAllocation",
+          "parameters": [
+            {
+              "description": "The allocation's id.",
+              "in": "path",
+              "name": "id",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelExpectationBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ReversedAllocation"
+                  }
+                }
+              },
+              "description": "OK"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "404": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Unknown allocation."
+            },
+            "409": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Already reversed, refunded or accounting period closed."
+            },
+            "422": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "A reversal reason is required."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "exceptions"
+              ]
+            }
+          ],
+          "summary": "Reverse an allocation and reopen its payment for review"
         }
       },
       "/v1/audit": {
@@ -9981,6 +10261,56 @@
       }
     ],
     "webhooks": {
+      "allocation.reversed": {
+        "post": {
+          "parameters": [
+            {
+              "description": "HMAC-SHA256 signature: t=<unix_timestamp>,v1=<hex_signature>",
+              "in": "header",
+              "name": "Nostro-Signature",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "description": "Unique event identifier",
+              "in": "header",
+              "name": "Nostro-Event-Id",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "description": "The event type",
+              "in": "header",
+              "name": "Nostro-Event-Type",
+              "required": true,
+              "schema": {
+                "const": "allocation.reversed",
+                "type": "string"
+              }
+            }
+          ],
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllocationReversedEvent"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "description": "The event was received and stored; any 2xx status acknowledges receipt."
+            }
+          },
+          "summary": "A payment allocation was reversed"
+        }
+      },
       "exception.dismissed": {
         "post": {
           "parameters": [
