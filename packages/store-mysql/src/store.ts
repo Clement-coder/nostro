@@ -639,6 +639,17 @@ class MysqlReader implements StoreReader {
     return rows.map(toRewind)
   }
 
+  async rematchWindow(k: CursorKey) {
+    const sql = `SELECT
+      (SELECT value FROM ${this.s}.cursors WHERE tenant_id = ? AND network = ? AND source = ? AND account = ?) AS saved,
+      (SELECT MAX(seq) FROM ${this.s}.events WHERE tenant_id = ? AND type IN ('expectation.created','expectation.amended')) AS latest,
+      (SELECT pruned_through FROM ${this.s}.event_prune_state WHERE tenant_id = ?) AS pruned`
+    const args = [k.tenantId, k.network, k.source, k.account, k.tenantId, k.tenantId]
+    const [row] = await this.run<{ saved: string | null; latest: number | null; pruned: number | null }>(sql, args)
+    const pruned = Number(row!.pruned ?? 0)
+    return { position: row!.saved == null ? null : Number(row!.saved), latest: Math.max(pruned, Number(row!.latest ?? 0)), pruned }
+  }
+
   async getCursor(k: CursorKey): Promise<string | null> {
     const [row] = await this.run<{ value: string | null }>(
       `SELECT value FROM ${this.s}.cursors WHERE tenant_id = ? AND network = ? AND source = ? AND account = ?`,

@@ -1024,6 +1024,9 @@
     {
       "name": "reconcile",
       "options": {
+        "all": {
+          "type": "boolean"
+        },
         "api": {
           "type": "string"
         },
@@ -1045,6 +1048,9 @@
         },
         "profile": {
           "type": "string"
+        },
+        "rematch": {
+          "type": "boolean"
         },
         "tenant": {
           "type": "string"
