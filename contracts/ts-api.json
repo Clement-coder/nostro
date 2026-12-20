@@ -763,6 +763,13 @@
                 "type": "(options: RecordCsvOptions) => AsyncGenerator<string>"
               },
               {
+                "declaration": "export interface AllocationDecision { readonly expectationId: string; readonly amount: Money; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "AllocationDecision"
+              },
+              {
                 "kind": [
                   "function"
                 ],
@@ -1374,7 +1381,7 @@
                 "name": "DecideOptions"
               },
               {
-                "declaration": "export type Decision = { readonly outcome: 'allocate'; readonly expectationId: string; readonly amount: Money; /** What the movement paid beyond what was owed; `null` if nothing. */ readonly residual: Money | null; readonly strategy: string; readonly score: number; readonly evidence: Json; } | { readonly outcome: 'exception'; readonly code: ExceptionCode; readonly expectationId: string | null; readonly amount: Money | null; readonly detail: string; readonly evidence: Json; } | { readonly outcome: 'ignore'; readonly reason: string; };",
+                "declaration": "export type Decision = { readonly outcome: 'allocate'; /** Allocations to apply, in order. */ readonly allocations: readonly AllocationDecision[]; /** Back-compat: first allocation's expectation. */ readonly expectationId: string; /** Back-compat: first allocation's amount. */ readonly amount: Money; /** What the movement paid beyond what was owed; `null` if nothing. */ readonly residual: Money | null; readonly strategy: string; readonly score: number; readonly evidence: Json; } | { readonly outcome: 'exception'; readonly code: ExceptionCode; readonly expectationId: string | null; readonly amount: Money | null; readonly detail: string; readonly evidence: Json; } | { readonly outcome: 'ignore'; readonly reason: string; };",
                 "kind": [
                   "type"
                 ],
