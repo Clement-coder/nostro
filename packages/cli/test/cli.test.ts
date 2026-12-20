@@ -166,7 +166,7 @@ describe('nostro migrate', () => {
   it('dumps a tenant to NDJSON and loads it into a fresh database, reporting omitted API keys', async () => {
     const srcCwd = await migrated()
     await nostro(srcCwd, ['expect', 'INV-DUMP', '--account', A, '--amount', '25', '--tenant', 'acme'])
-    await nostro(srcCwd, ['keys', 'create', '--tenant', 'acme', '--label', 'ci', '--scopes', 'read'])
+    expect((await nostro(srcCwd, ['keys', 'create', '--tenant', 'acme', '--label', 'ci', '--scopes', 'read'])).code).toBe(0)
 
     const dumpFile = join(srcCwd, 'acme.ndjson')
     const dumped = await nostro(srcCwd, ['dump', '--tenant', 'acme', '--output', dumpFile])
@@ -177,6 +177,29 @@ describe('nostro migrate', () => {
     expect(loaded.code).toBe(0)
     expect(loaded.stdout).toContain('Loaded tenant acme')
     expect(loaded.stdout).toContain('Left out 1 API key(s)')
+  })
+
+  it('dumps to stdout, loads with --json, and refuses to load the same tenant twice', async () => {
+    const srcCwd = await migrated()
+    await nostro(srcCwd, ['expect', 'INV-OUT', '--account', A, '--amount', '5', '--tenant', 'acme'])
+    const dumped = await nostro(srcCwd, ['dump', '--tenant', 'acme'])
+    expect(dumped.code).toBe(0)
+    const lines = dumped.stdout.trimEnd().split('\n').map((l) => JSON.parse(l) as { kind?: string; type?: string })
+    expect(lines.length).toBeGreaterThanOrEqual(3)
+
+    const dstCwd = await migrated()
+    const dumpFile = join(dstCwd, 'acme.ndjson')
+    writeFileSync(dumpFile, dumped.stdout)
+    const loaded = await nostro(dstCwd, ['load', 'acme.ndjson', '--json'])
+    expect(loaded.code).toBe(0)
+    const summary = JSON.parse(loaded.stdout) as { tenantId: string; counts: Record<string, number>; omittedApiKeys: number }
+    expect(summary.tenantId).toBe('acme')
+    expect(summary.omittedApiKeys).toBe(0)
+    expect(Object.values(summary.counts).reduce((a, b) => a + b, 0)).toBeGreaterThan(0)
+
+    const again = await nostro(dstCwd, ['load', 'acme.ndjson'])
+    expect(again.code).toBe(1)
+    expect((await nostro(dstCwd, ['tenants', '--json'])).stdout).toContain('"acme"')
   })
 
   it('refuses an in-memory database, which would vanish when it exits', async () => {
@@ -444,6 +467,22 @@ describe('nostro sync', () => {
   })
 })
 
+it('starts at the current tail and rematches older payments only with --all', async () => {
+  const cwd = await migrated()
+  await nostro(cwd, ['sync', '--account', A], { fetch: paid().fetch })
+  await nostro(cwd, ['reconcile'])
+  await expect1042(cwd)
+  const retry = async (...extra: string[]) => {
+    const result = await nostro(cwd, ['reconcile', '--rematch', '--json', ...extra])
+    expect(result.code, result.stderr).toBe(0)
+    return JSON.parse(result.stdout).rematched.allocated
+  }
+  expect(await retry()).toBe(0)
+  expect(await retry('--all')).toBe(1)
+  expect(await retry('--all')).toBe(0)
+  expect((await nostro(cwd, ['reconcile', '--all'])).code).not.toBe(0)
+})
+
 describe('nostro reconcile', () => {
   it('decides every pending movement and posts each to the journal; a rerun has nothing to do', async () => {
     const cwd = await migrated()
@@ -528,5 +567,32 @@ describe('nostro reconcile', () => {
     const exported = await nostro(cwd, ['export', '--entity', 'alpha'])
     expect(exported.code).toBe(0)
     expect(exported.stdout).toContain('entity')
+  })
+
+  it('lists entities and ownership as tables, and refuses incomplete or conflicting entity commands', async () => {
+    const cwd = await migrated()
+    expect((await nostro(cwd, ['entity', 'create', '--id', 'alpha', '--name', 'Alpha'])).code).toBe(0)
+    const assigned = await nostro(cwd, ['entity', 'assign', '--account', A, '--entity-id', 'alpha', '--json'])
+    expect(JSON.parse(assigned.stdout)).toMatchObject({ account: A, entityId: 'alpha', network: 'testnet' })
+
+    const list = await nostro(cwd, ['entity', 'list'])
+    expect(list.stdout).toMatch(/^ID +NAME +CREATED\n/)
+    expect(list.stdout).toContain('Alpha')
+    const accounts = await nostro(cwd, ['entity', 'accounts', '--entity-id', 'alpha', '--account', A])
+    expect(accounts.stdout).toMatch(/^NETWORK +ACCOUNT +ENTITY\n/)
+    expect(accounts.stdout).toContain(A)
+    expect(JSON.parse((await nostro(cwd, ['entity', 'accounts', '--entity-id', 'nobody', '--json'])).stdout)).toEqual([])
+
+    const duplicate = await nostro(cwd, ['entity', 'create', '--id', 'alpha', '--name', 'Again'])
+    expect(duplicate.code).toBe(1)
+    for (const argv of [
+      ['create', '--name', 'No id'],
+      ['create', '--id', 'gamma'],
+      ['assign', '--entity-id', 'alpha'],
+      ['assign', '--account', A],
+      ['rename'],
+    ]) {
+      expect((await nostro(cwd, ['entity', ...argv])).code).toBe(2)
+    }
   })
 })

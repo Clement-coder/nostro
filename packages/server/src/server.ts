@@ -37,6 +37,8 @@ import {
   scheduleJson,
   explainMovement,
   getConsumerStatus,
+  listEventsOfTypes,
+  parseEventTypes,
   incomeStatement,
   journalCsvRows,
   journalEntryJson,
@@ -60,6 +62,7 @@ import type { Authenticate, Principal } from './auth.js'
 import { ROUTE_SCOPES } from './scopes.js'
 import { buildOpenApi } from './openapi.js'
 import { HttpProblem } from './problem.js'
+import { checkSchema } from './validate.js'
 import { UINT64, accountBody, accountParams, amendExpectationBody, batchResolveBody, cancelExpectationBody, consumerParams, createRoundBody, expectationBody, idParams, postJournalBody, query, removeAccountQuery, replayBody, resolveBody, scheduleBody } from './schemas.js'
 
 declare module 'fastify' {
@@ -147,7 +150,6 @@ interface PostJournalBody {
   reason: string
   note?: string
   postedBy?: string
-  movementId?: string
   effectiveAt?: string
   lines: {
     account: string
@@ -271,6 +273,9 @@ export function createServer(options: ServerOptions): FastifyInstance {
     // Reject what the schemas do not name, rather than silently dropping it.
     ajv: { customOptions: { removeAdditional: false } },
   })
+  // Every body this API reads is JSON. Without the default text/plain parser, any other content
+  // type is refused with 415 (unsupported_media_type) instead of failing schema validation.
+  app.removeContentTypeParser('text/plain')
   app.decorateRequest('tenantId', '')
   app.decorateRequest('principal', undefined)
 
@@ -289,6 +294,10 @@ export function createServer(options: ServerOptions): FastifyInstance {
       problem = new HttpProblem(409, 'consumer_position_conflict', err.message)
     } else if (err instanceof InvalidRewindError) {
       problem = new HttpProblem(422, 'invalid_replay', err.message)
+    } else if (err.statusCode === 413) {
+      problem = new HttpProblem(413, 'body_too_large', 'The request body is larger than this route accepts.')
+    } else if (err.statusCode === 415) {
+      problem = new HttpProblem(415, 'unsupported_media_type', 'Send the body as application/json.')
     } else if (typeof err.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 500) {
       problem = new HttpProblem(400, 'invalid_request', err.message)
     } else {
@@ -439,9 +448,10 @@ export function createServer(options: ServerOptions): FastifyInstance {
         return movementDetail({ store, tenantId, movement })
       })
 
-      v1.get<{ Params: { id: string } }>('/movements/:id/explain', { schema: { params: idParams } }, async ({ tenantId, params }) =>
-        explainMovement({ store, tenantId, movementId: params.id }),
-      )
+      v1.get<{ Params: { id: string } }>('/movements/:id/explain', { schema: { params: idParams } }, async ({ tenantId, params }) => {
+        if ((await store.getMovement(tenantId, params.id)) === null) throw new HttpProblem(404, 'not_found', `No movement ${params.id}.`)
+        return explainMovement({ store, tenantId, movementId: params.id })
+      })
 
       v1.get<{ Querystring: { from?: string; to?: string; threshold?: number; margin?: number; strategy?: string | string[]; limit?: number } }>(
         '/decisions/replay',
@@ -453,7 +463,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
           if (q.strategy !== undefined) {
             options.strategies = (Array.isArray(q.strategy) ? q.strategy : [q.strategy]).map((name) => {
               const strategy = DEFAULT_STRATEGIES.find((s) => s.name === name)
-              if (strategy === undefined) throw invalid(`unknown strategy: ${name}`)
+              if (strategy === undefined) throw new HttpProblem(400, 'invalid_request', `unknown strategy: ${name}`)
               return strategy
             })
           }
@@ -552,51 +562,71 @@ export function createServer(options: ServerOptions): FastifyInstance {
         '/expectations/batch',
         { bodyLimit: 2 * 1024 * 1024, schema: { body: { type: 'array', minItems: 1, maxItems: 1000, items: {} } } },
         async ({ tenantId, body }, reply) => {
-          const results = []
+          // Every item gets a result, whatever is wrong with it. Each item commits on its own.
+          const results: Record<string, unknown>[] = []
+          const referenceOf = (item: unknown) => (item !== null && typeof item === 'object' && typeof (item as { reference?: unknown }).reference === 'string' ? (item as { reference: string }).reference : null)
+          const problemFor = (err: unknown): HttpProblem | null => {
+            if (err instanceof HttpProblem) return err
+            if (err instanceof ValidationError || err instanceof PrecisionError) return invalid(err.message)
+            return null
+          }
           for (let index = 0; index < body.length; index++) {
-            const item = body[index]!
+            const item = body[index] as unknown
             let input: NewExpectation
             try {
               onlyStrings(item, `[${index}]`)
-              if (item === null || typeof item !== 'object' || Array.isArray(item) || typeof item.reference !== 'string' || typeof item.account !== 'string' || typeof item.amount !== 'string') {
-                throw invalid('Each item must be an expectation object with string reference, account and amount fields.')
-              }
-              const allowed = new Set(['reference', 'account', 'amount', 'asset', 'direction', 'muxedId', 'memo', 'payers', 'dueAt', 'expiresAt', 'metadata'])
-              const extra = Object.keys(item).find((key) => !allowed.has(key))
-              if (extra !== undefined) throw invalid(`Unknown expectation field ${extra}.`)
-              input = toNewExpectation(tenantId, item)
+              // The same schema, checked by the same rules, as POST /v1/expectations.
+              const schemaProblem = checkSchema(expectationBody, item)
+              if (schemaProblem !== null) throw new HttpProblem(400, 'invalid_request', schemaProblem)
+              input = toNewExpectation(tenantId, item as ExpectationBody)
             } catch (err) {
-              if (err instanceof HttpProblem || err instanceof ValidationError || err instanceof PrecisionError) {
-                const reference = item !== null && typeof item === 'object' && typeof item.reference === 'string' ? item.reference : null
-                results.push({ index, reference, status: 'invalid', problem: err instanceof HttpProblem ? err.toJSON() : { detail: err.message } })
-                continue
-              }
-              throw err
-            }
-            const current = await store.getExpectationByReference(tenantId, input.reference)
-            if (current !== null) {
-              results.push(expectationMatches(input, current)
-                ? { index, reference: input.reference, status: 'unchanged', expectation: expectationJson(current) }
-                : { index, reference: input.reference, status: 'conflict', expected: expectationJson(current), received: item })
+              const problem = problemFor(err) ?? new HttpProblem(400, 'invalid_request', 'The item could not be read.')
+              results.push({ index, reference: referenceOf(item), status: 'invalid', problem: problem.toJSON() })
               continue
             }
+            const resend = (current: NonNullable<Awaited<ReturnType<typeof store.getExpectationByReference>>>) =>
+              expectationMatches(input, current)
+                ? { index, reference: input.reference, status: 'unchanged', expectation: expectationJson(current) }
+                : {
+                    index,
+                    reference: input.reference,
+                    status: 'conflict',
+                    problem: new HttpProblem(409, 'expectation_conflict', `Reference ${input.reference} already exists with different details.`).toJSON(),
+                    expected: expectationJson(current),
+                    received: item,
+                  }
             try {
+              const current = await store.getExpectationByReference(tenantId, input.reference)
+              if (current !== null) {
+                results.push(resend(current))
+                continue
+              }
               const created = await store.transaction((tx) => tx.insertExpectation(input))
               results.push({ index, reference: input.reference, status: 'created', expectation: expectationJson(created) })
             } catch (err) {
-              if (err instanceof ValidationError || err instanceof PrecisionError) {
-                results.push({ index, reference: input.reference, status: 'invalid', problem: { detail: err.message } })
+              if (err instanceof ConstraintError && err.constraint === 'expectation_reference_unique') {
+                const raced = await store.getExpectationByReference(tenantId, input.reference).catch(() => null)
+                if (raced !== null) {
+                  results.push(resend(raced))
+                  continue
+                }
+              }
+              if (err instanceof ConstraintError && err.constraint === 'expectation_muxed_id_unique') {
+                results.push({ index, reference: input.reference, status: 'conflict', problem: new HttpProblem(409, 'muxed_id_taken', 'That muxed id is already used for an expectation on this account.').toJSON() })
                 continue
               }
-              if (!(err instanceof ConstraintError) || err.constraint !== 'expectation_reference_unique') throw err
-              const raced = await store.getExpectationByReference(tenantId, input.reference)
-              if (raced === null) throw err
-              results.push(expectationMatches(input, raced)
-                ? { index, reference: input.reference, status: 'unchanged', expectation: expectationJson(raced) }
-                : { index, reference: input.reference, status: 'conflict', expected: expectationJson(raced), received: item })
+              const known = problemFor(err)
+              if (known !== null) {
+                results.push({ index, reference: input.reference, status: 'invalid', problem: known.toJSON() })
+                continue
+              }
+              // Something unexpected (a lost connection, say): report this item, stop, and let the client resend.
+              results.push({ index, reference: input.reference, status: 'error', problem: new HttpProblem(500, 'internal', 'This item could not be processed.').toJSON() })
+              for (let rest = index + 1; rest < body.length; rest++) results.push({ index: rest, reference: referenceOf(body[rest]), status: 'not_attempted' })
+              break
             }
           }
-          const hasIssue = results.some((result) => result.status === 'conflict' || result.status === 'invalid')
+          const hasIssue = results.some((result) => result.status !== 'created' && result.status !== 'unchanged')
           return reply.code(hasIssue ? 207 : 200).send({ data: results })
         },
       )
@@ -690,9 +720,12 @@ export function createServer(options: ServerOptions): FastifyInstance {
         }
       })
 
-      v1.get<{ Querystring: Paging }>('/events', { schema: { querystring: query.events } }, async ({ tenantId, query: q }) => {
+      v1.get<{ Querystring: Paging & { type?: string } }>('/events', { schema: { querystring: query.events } }, async ({ tenantId, query: q }) => {
+        const types = q.type === undefined ? null : parseEventTypes(q.type)
+        if (q.type !== undefined && types === null) throw new HttpProblem(400, 'invalid_request', `Unknown event type in type=${q.type}.`)
         try {
-          return page(await store.listEvents({ tenantId, limit: q.limit, ...after(q) }), q.limit, outboxEventJson)
+          const rows = types === null ? await store.listEvents({ tenantId, limit: q.limit, ...after(q) }) : await listEventsOfTypes(store, { tenantId, limit: q.limit, types, ...after(q) })
+          return page(rows, q.limit, outboxEventJson)
         } catch (err) {
           if (err instanceof EventHistoryPrunedError) {
             throw new HttpProblem(
@@ -784,7 +817,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
 
       v1.post<{ Body: { mode: 'atomic' | 'row'; decisions: { exceptionId: string; decision: ExceptionDecision }[] } }>(
         '/exceptions/resolve',
-        { schema: { body: batchResolveBody }, preValidation: async (request) => onlyStrings(request.body, '') },
+        { bodyLimit: 2 * 1024 * 1024, schema: { body: batchResolveBody }, preValidation: async (request) => onlyStrings(request.body, '') },
         async ({ tenantId, body }, reply) => {
           try {
             const report = await decideExceptions({ store, tenantId, mode: body.mode, decisions: body.decisions })
@@ -843,7 +876,6 @@ export function createServer(options: ServerOptions): FastifyInstance {
               reason: body.reason,
               ...(body.note !== undefined ? { note: body.note } : {}),
               ...(body.postedBy !== undefined ? { postedBy: body.postedBy } : {}),
-              ...(body.movementId !== undefined ? { movementId: body.movementId } : {}),
               ...(body.effectiveAt !== undefined ? { effectiveAt: new Date(body.effectiveAt) } : {}),
               lines,
             })

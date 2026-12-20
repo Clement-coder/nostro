@@ -60,6 +60,7 @@ import {
   assertValidNewException,
   assertValidNewExpectation,
   assertValidNewMovement,
+  ValidationError,
 } from '../model/index.js'
 import type {
   AccountOpeningQuery,
@@ -117,7 +118,7 @@ import { DELIVERY_ATTEMPT_LIMIT, DELIVERY_ATTEMPT_TTL_MS } from './delivery.js'
 import { exceptionChanged, expectationAmended, expectationChanged, expectationCreated, journalPosted, movementDecided, movementRecorded } from './events.js'
 import { expectationReferenceKeys } from '../matching/reference.js'
 import type { DumpRecord, LoadableStore } from './dump.js'
-import { verifyLoadedMovements } from './dump.js'
+import { eventSeqMapper, isOutboxCursor, oldestFirst, verifyLoadedMovements } from './dump.js'
 import type { RemoveTenantInput, TenantAdminStore, TenantRemovalRecord, TenantSummary } from './tenants.js'
 import { assertNoRemovalBlockers, validateRemoveTenantInput } from './tenants.js'
 
@@ -626,6 +627,20 @@ abstract class MemoryReader implements StoreReader {
     }
     out.sort((a, b) => a.seq - b.seq)
     return q.limit === undefined ? out : out.slice(0, q.limit)
+  }
+
+  async rematchWindow(k: CursorKey) {
+    this.check()
+    const state = this.snapshot()
+    const saved = state.cursors.get(cursorKey(k))
+    const pruned = state.eventPrunedThrough.get(k.tenantId) ?? 0
+    let latest = pruned
+    for (const event of state.events.values()) {
+      if (event.tenantId === k.tenantId && (event.type === 'expectation.created' || event.type === 'expectation.amended')) {
+        latest = Math.max(latest, event.seq)
+      }
+    }
+    return { position: saved == null ? null : Number(saved), latest, pruned }
   }
 
   async getCursor(k: CursorKey): Promise<string | null> {
@@ -1152,7 +1167,7 @@ class MemoryTx extends MemoryReader implements StoreTx {
         assertValidNewExpectation(batch[i]!)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        if (err instanceof ValidationError) throw new ValidationError(`expectation`, `at index ${i}: ${msg}`)
+        if (err instanceof ValidationError) throw new ValidationError(`expectation at index ${i}`, msg)
         throw new Error(`expectation at index ${i}: ${msg}`)
       }
     }
@@ -1618,7 +1633,7 @@ export class MemoryStore extends MemoryReader implements LoadableStore, TenantAd
             const newSeq = ++draft.seq
             const mov = Object.freeze({ ...rec.data, tenantId, seq: newSeq })
             draft.movements.set(mov.id, mov)
-            draft.movementKeys.set(movementKey({ tenantId: mov.tenantId, network: mov.network, source: mov.source, externalId: mov.externalId }), mov.id)
+            draft.movementKeys.set(movementKey(mov), mov.id)
             break
           }
           case 'allocation': {
@@ -1639,7 +1654,10 @@ export class MemoryStore extends MemoryReader implements LoadableStore, TenantAd
             break
           }
           case 'internal_transfer_link':
-            draft.internalTransferLinks.set(rec.data.id, Object.freeze({ ...rec.data, tenantId }))
+            {
+              const link = Object.freeze({ ...rec.data, tenantId })
+              draft.internalTransferLinks.set(internalTransferKey(link), link)
+            }
             break
           case 'refund_link':
             draft.refunds.set(rec.data.id, Object.freeze({ ...rec.data, tenantId }))
@@ -1650,20 +1668,11 @@ export class MemoryStore extends MemoryReader implements LoadableStore, TenantAd
           case 'journal_period':
             draft.periodActions = [
               ...draft.periodActions,
-              Object.freeze({
-                tenantId,
-                action: 'close' as const,
-                through: copyDate(rec.data.through),
-                note: rec.data.note,
-                reason: null,
-                acceptedOpen: null,
-                blockerCounts: {},
-                at: copyDate(rec.data.closedAt),
-              }),
+              Object.freeze({ tenantId, action: 'close', through: copyDate(rec.data.through), note: rec.data.note, reason: null, at: copyDate(rec.data.closedAt) }),
             ]
             break
           case 'journal_entry': {
-            const newSeq = ++draft.seq
+            const newSeq = ++draft.journalSeq
             journalSeqMap.set(rec.data.seq, newSeq)
             const entry = Object.freeze({ ...rec.data, tenantId, seq: newSeq })
             draft.journal.set(entry.id, entry)
@@ -1676,7 +1685,8 @@ export class MemoryStore extends MemoryReader implements LoadableStore, TenantAd
             deferredBatches.push(rec.data)
             break
           case 'accrual_mode':
-            draft.accrualModes.set(tenantId, rec.data.enabled)
+            // The memory store has no accrual mode (accrualGetMode is always false), so it cannot hold this tenant faithfully.
+            if (rec.data.enabled) throw new Error(`Tenant ${tenantId} uses accrual mode, which the memory store does not support.`)
             break
           case 'event': {
             const newSeq = ++draft.eventSeq
@@ -1699,34 +1709,24 @@ export class MemoryStore extends MemoryReader implements LoadableStore, TenantAd
         }
       }
 
-      const mapEventSeq = (oldSeq: number): number => {
-        if (oldSeq === 0) return 0
-        const mapped = eventSeqMap.get(oldSeq)
-        if (mapped !== undefined) return mapped
-        // If the event at oldSeq was pruned, map to latest event seq <= oldSeq (or 0)
-        let best = 0
-        for (const [o, n] of eventSeqMap) {
-          if (o <= oldSeq) best = n
-        }
-        return best
-      }
+      const mapEventSeq = eventSeqMapper(eventSeqMap)
 
       if (deferredPruneThrough !== null) {
         draft.eventPrunedThrough.set(tenantId, mapEventSeq(deferredPruneThrough))
       }
       for (const c of deferredCursors) {
-        const val = c.network === 'nostro' && c.source === 'outbox'
-          ? String(mapEventSeq(Number(c.value)))
-          : c.value
+        const val = isOutboxCursor(c) ? String(mapEventSeq(Number(c.value))) : c.value
         draft.cursors.set(key(tenantId, c.network, c.source, c.account), val)
       }
-      for (const a of deferredAttempts) {
-        const newSeq = ++draft.seq
+      for (const a of oldestFirst(deferredAttempts)) {
+        const newSeq = ++draft.deliveryAttemptSeq
         draft.deliveryAttempts.set(a.id, Object.freeze({ ...a, tenantId, seq: newSeq, eventSeq: mapEventSeq(a.eventSeq) }))
       }
-      for (const r of deferredRewinds) {
-        draft.rewinds.set(r.id, Object.freeze({ ...r, tenantId, fromSeq: mapEventSeq(r.fromSeq), toSeq: mapEventSeq(r.toSeq) }))
+      for (const r of oldestFirst(deferredRewinds)) {
+        draft.rewinds.set(r.id, Object.freeze({ ...r, tenantId, seq: ++draft.rewindSeq, fromSeq: mapEventSeq(r.fromSeq), toSeq: mapEventSeq(r.toSeq) }))
       }
+      await verifyLoadedMovements(tx, tenantId)
+      // Export batches live outside the transactional state, so record them only once the load has verified.
       for (const b of deferredBatches) {
         const k = key(tenantId, b.destination)
         const list = this.exportBatches.get(k) ?? []
@@ -1739,7 +1739,6 @@ export class MemoryStore extends MemoryReader implements LoadableStore, TenantAd
         this.exportBatches.set(k, [...list, mapped])
       }
 
-      await verifyLoadedMovements(tx, tenantId)
       return counts
     })
   }

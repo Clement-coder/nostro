@@ -39,7 +39,11 @@ function fmt(raw: bigint, decimals: number): string {
 function shortAsset(asset: string): string {
   if (asset === 'native') return 'XLM'
   const colon = asset.indexOf(':')
-  return colon === -1 ? asset : asset.slice(0, colon)
+  if (colon === -1) return asset
+  const code = asset.slice(0, colon)
+  const issuer = asset.slice(colon + 1)
+  if (issuer.length <= 8) return asset
+  return `${code}:${issuer.slice(0, 4)}...${issuer.slice(-4)}`
 }
 
 export const report: Command = {
@@ -342,7 +346,7 @@ ${COMMON_HELP}`,
               journalCsvCell(null),
               journalCsvCell(item.account),
               journalCsvCell(item.direction),
-              journalCsvCell(shortAsset(item.asset)),
+              journalCsvCell(item.asset),
               journalCsvCell(fmt(item.originalAmount.raw, item.originalAmount.decimals)),
               journalCsvCell(fmt(item.remainingAmount.raw, item.remainingAmount.decimals)),
               journalCsvCell(item.dueAt?.toISOString().slice(0, 10) ?? null),
@@ -359,7 +363,7 @@ ${COMMON_HELP}`,
               journalCsvCell(null),
               journalCsvCell(item.account),
               journalCsvCell(item.direction),
-              journalCsvCell(shortAsset(item.asset)),
+              journalCsvCell(item.asset),
               journalCsvCell(fmt(item.originalAmount.raw, item.originalAmount.decimals)),
               journalCsvCell(fmt(item.remainingAmount.raw, item.remainingAmount.decimals)),
               journalCsvCell(item.dueAt?.toISOString().slice(0, 10) ?? null),

@@ -916,11 +916,12 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
       RAISE EXCEPTION 'the event log is append-only' USING ERRCODE = 'check_violation';
     END $$;
   `,
-  // Period closes record why blockers were accepted, with their counts, so an
-  // audit can see what a close deliberately went ahead without.
+  // Tenant-scoped keyset pages must not scan other tenants' sequence rows.
   (s) => `
-    ALTER TABLE ${s}.journal_period_actions ADD COLUMN IF NOT EXISTS accepted_open text;
-    ALTER TABLE ${s}.journal_period_actions ADD COLUMN IF NOT EXISTS blocker_counts jsonb NOT NULL DEFAULT '{}'::jsonb;
+    CREATE INDEX IF NOT EXISTS movements_tenant_seq ON ${s}.movements (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS expectations_tenant_seq ON ${s}.expectations (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS exceptions_tenant_seq ON ${s}.exceptions (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS journal_entries_tenant_seq ON ${s}.journal_entries (tenant_id, seq);
   `,
 ]
 

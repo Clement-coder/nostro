@@ -651,9 +651,11 @@ export const MIGRATIONS: readonly ((s: string) => readonly string[])[] = [
     `INSERT IGNORE INTO ${s}.export_batches (tenant_id, destination, number, format, first_seq, last_seq, entity_id, line_count, totals, checksum, created_at)
        SELECT tenant_id, destination, 0, '', 1, last_seq, NULL, 0, '{}', '', last_exported_at FROM ${s}.exports`,
   ],
-  // Store SHA-256 checksums on applied migrations.
+  // Store SHA-256 checksums on applied migrations. migrate() adds the column before it runs any
+  // migration (it needs it to verify them), so this only settles its type: MySQL 8.0 has no
+  // ADD COLUMN IF NOT EXISTS, and a plain ADD COLUMN would fail on every database.
   (s) => [
-    `ALTER TABLE ${s}.migrations ADD COLUMN checksum VARCHAR(64)`,
+    `ALTER TABLE ${s}.migrations MODIFY COLUMN checksum VARCHAR(64)`,
   ],
   // Tenant removal audit log and tenant-scoped delete guards on append-only tables.
   (s) => [
@@ -703,12 +705,12 @@ export const MIGRATIONS: readonly ((s: string) => readonly string[])[] = [
          END IF;
        END`,
   ],
-  // Period closes record why blockers were accepted, with their counts. MySQL
-  // does not allow a literal default on TEXT columns: every insert supplies the
-  // value, and rows from before this migration read as an empty object.
+  // Tenant-scoped keyset pages must not scan other tenants' sequence rows.
   (s) => [
-    `ALTER TABLE ${s}.journal_period_actions ADD COLUMN accepted_open TEXT`,
-    `ALTER TABLE ${s}.journal_period_actions ADD COLUMN blocker_counts LONGTEXT NOT NULL`,
+    `CREATE INDEX movements_tenant_seq ON ${s}.movements (tenant_id, seq)`,
+    `CREATE INDEX expectations_tenant_seq ON ${s}.expectations (tenant_id, seq)`,
+    `CREATE INDEX exceptions_tenant_seq ON ${s}.exceptions (tenant_id, seq)`,
+    `CREATE INDEX journal_entries_tenant_seq ON ${s}.journal_entries (tenant_id, seq)`,
   ],
 ]
 

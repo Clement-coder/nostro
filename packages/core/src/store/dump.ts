@@ -38,7 +38,8 @@ import {
   scheduleFromJson,
   scheduleJson,
 } from '../model/json.js'
-import { Money, parseAsset } from '../money/index.js'
+import { Money } from '../money/index.js'
+import type { AssetId } from '../money/index.js'
 import { checkMovement } from '../invariants/movement.js'
 import type { DeliveryAttempt, Rewind } from './delivery.js'
 import type { OutboxEvent } from './events.js'
@@ -286,8 +287,8 @@ function deserializeRecord(kind: DumpRecordType, raw: any, tenantId: string): Du
           account: raw.account,
           ledger: raw.ledger,
           occurredAt: new Date(raw.occurredAt),
-          balances: (raw.balances ?? []).map((b: { amount: string; asset: string; decimals: number; lastModifiedLedger: number | null }) => ({
-            amount: Money.parse(b.amount, parseAsset(b.asset), b.decimals),
+          balances: (raw.balances as { amount: string; asset: AssetId; decimals: number; lastModifiedLedger: number | null }[]).map((b) => ({
+            amount: Money.parse(b.amount, b.asset, b.decimals),
             lastModifiedLedger: b.lastModifiedLedger ?? null,
           })),
           note: raw.note ?? null,
@@ -362,14 +363,14 @@ function deserializeRecord(kind: DumpRecordType, raw: any, tenantId: string): Du
       return {
         kind,
         data: {
-          tenantId,
           movementId: raw.movementId,
-          reportingAsset: parseAsset(raw.reportingAsset),
+          tenantId,
+          reportingAsset: raw.reportingAsset,
           priceNumerator: BigInt(raw.priceNumerator),
           priceDenominator: BigInt(raw.priceDenominator),
           priceSource: raw.priceSource,
           priceTimestamp: new Date(raw.priceTimestamp),
-          value: Money.parse(raw.value, parseAsset(raw.valueAsset), raw.valueDecimals),
+          value: Money.parse(raw.value, raw.valueAsset, raw.valueDecimals),
           valuedAt: new Date(raw.valuedAt),
         },
       }
@@ -557,11 +558,12 @@ export async function* dumpTenant(options: DumpTenantOptions): AsyncIterable<str
     if (cVal !== null) {
       yield emitRecord({ kind: 'cursor', data: { network: key.network, source: key.source, account: key.account, value: cVal } })
     }
-    for (let afterSeq: number | undefined; ;) {
-      const page = await store.listDeliveryAttempts({ tenantId, consumer, limit: pageSize, ...(afterSeq === undefined ? {} : { afterSeq }) })
+    // Attempts come newest first, so page backwards with beforeSeq.
+    for (let beforeSeq: number | undefined; ;) {
+      const page = await store.listDeliveryAttempts({ tenantId, consumer, limit: pageSize, ...(beforeSeq === undefined ? {} : { beforeSeq }) })
       for (const data of page) yield emitRecord({ kind: 'delivery_attempt', data })
       if (page.length < pageSize) break
-      afterSeq = page[page.length - 1]!.seq
+      beforeSeq = page[page.length - 1]!.seq
     }
     for (const data of await store.listRewinds({ tenantId, consumer })) yield emitRecord({ kind: 'rewind', data })
   }
@@ -655,6 +657,34 @@ export async function loadTenant(options: LoadTenantOptions): Promise<LoadSummar
 
   const loadedCounts = await store.loadRecords(tenantId, recordStream())
   return { tenantId, counts: loadedCounts, omittedApiKeys }
+}
+
+/** True for an outbox consumer's cursor, whose value is an event seq that a load renumbers. */
+export function isOutboxCursor(cursor: { readonly network: string; readonly source: string }): boolean {
+  const outbox = eventCursorKey('', '')
+  return cursor.network === outbox.network && cursor.source === outbox.source
+}
+
+/**
+ * Map an event seq from the dumped store to the loaded one. A position whose
+ * event was pruned maps to the latest loaded event at or before it, or 0.
+ */
+export function eventSeqMapper(loaded: ReadonlyMap<number, number>): (oldSeq: number) => number {
+  return (oldSeq) => {
+    if (oldSeq === 0) return 0
+    const mapped = loaded.get(oldSeq)
+    if (mapped !== undefined) return mapped
+    let best = 0
+    for (const [o, n] of loaded) {
+      if (o <= oldSeq && n > best) best = n
+    }
+    return best
+  }
+}
+
+/** Delivery attempts and rewinds are dumped newest first; load them oldest first so their seqs keep that order. */
+export function oldestFirst<T extends { readonly seq: number }>(records: readonly T[]): T[] {
+  return [...records].sort((a, b) => a.seq - b.seq)
 }
 
 /**

@@ -335,33 +335,7 @@ async function decideOne(
       await tx.setDisposition(tenantId, id, 'exception')
       return decision.code
     case 'allocate': {
-      await tx.allocate({
-        tenantId,
-        movementId: id,
-        expectationId: decision.expectationId,
-        amount: decision.amount,
-        strategy: decision.strategy,
-        score: decision.score,
-        decision: snapshot,
-      })
-      if (decision.residual === null) {
-        await tx.setDisposition(tenantId, id, 'allocated')
-        return 'allocated'
-      }
-      await tx.openException({
-        tenantId,
-        code: 'OVERPAYMENT',
-        movementId: id,
-        expectationId: decision.expectationId,
-        account: movement.account,
-        amount: decision.residual,
-        detail:
-          `Paid ${movement.amount.toString()}; ${decision.amount.toString()} settled the expectation, ` +
-          `${decision.residual.toString()} is left over.`,
-        evidence: decision.evidence,
-      })
-      await tx.setDisposition(tenantId, id, 'partial')
-      return 'partial'
+      return allocateDecision(tx, movement, decision, snapshot)
     }
   }
 }
@@ -404,4 +378,108 @@ export async function reconcile(options: ReconcileOptions): Promise<ReconcileRep
     exceptions,
     errors,
   }
+}
+
+async function allocateDecision(
+  tx: StoreTx, movement: Movement, decision: Extract<ReturnType<typeof decide>, { outcome: 'allocate' }>,
+  snapshot: ReturnType<typeof snapshotDecision>,
+): Promise<'allocated' | 'partial'> {
+  const { tenantId, id } = movement
+  const allocations = decision.allocations ?? [{ expectationId: decision.expectationId, amount: decision.amount }]
+  for (const a of allocations) {
+    await tx.allocate({
+      tenantId,
+      movementId: id,
+      expectationId: a.expectationId,
+      amount: a.amount,
+      strategy: decision.strategy,
+      score: decision.score,
+      decision: snapshot,
+    })
+  }
+  if (decision.residual === null) {
+    await tx.setDisposition(tenantId, id, 'allocated')
+    return 'allocated'
+  }
+  await tx.openException({
+    tenantId,
+    code: 'OVERPAYMENT',
+    movementId: id,
+    expectationId: allocations[allocations.length - 1]?.expectationId ?? decision.expectationId,
+    account: movement.account,
+    amount: decision.residual,
+    detail:
+      `Paid ${movement.amount.toString()}; allocated ${allocations.map((a) => a.amount.toString()).join(' + ')}; ` +
+      `${decision.residual.toString()} is left over.`,
+    evidence: decision.evidence,
+  })
+  await tx.setDisposition(tenantId, id, 'partial')
+  return 'partial'
+}
+
+const retryable = new Set<ExceptionCode>([
+  'UNMATCHED_NO_CANDIDATE', 'UNEXPECTED_CREDIT', 'UNEXPECTED_DEBIT', 'MEMO_MISSING', 'AMBIGUOUS_MATCH',
+])
+
+/** Revisit only unallocated exceptions explained by a new or amended invoice. */
+export async function rematch(options: ReconcileOptions & { all?: boolean }) {
+  const { store, tenantId, limit = 100 } = options
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('limit must be positive')
+  const key = { tenantId, network: 'nostro', source: 'rematch', account: 'invoices' }
+  const { position, latest, pruned } = await store.rematchWindow(key)
+  const report = { scanned: 0, allocated: 0, partial: 0 }
+  if (!options.all && position !== null && position >= latest) return report
+
+  // A private cursor never pins webhook retention. Recover a pruned gap with a full pass.
+  const full = options.all || (position !== null && position < pruned)
+  const changed = new Set<string>()
+  if (!full && position !== null) {
+    let seq = position
+    while (seq < latest) {
+      const events = await store.listEvents({ tenantId, afterSeq: seq, limit })
+      if (!events.length) break
+      for (const event of events) {
+        seq = event.seq
+        if (seq <= latest && (event.type === 'expectation.created' || event.type === 'expectation.amended')) {
+          changed.add(event.subjectId)
+        }
+      }
+    }
+  }
+  let afterSeq = 0
+  while (full || changed.size) {
+    const page = await store.listExceptions({ tenantId, status: 'open', afterSeq, limit })
+    for (const x of page) {
+      afterSeq = x.seq
+      const id = x.movementId
+      if (!id || !retryable.has(x.code)) continue
+      report.scanned++
+      const outcome = await store.transaction(async tx => {
+        const m = await tx.getMovement(tenantId, id)
+        if (!m || m.disposition !== 'exception') return
+        if ((await tx.listAllocations({ tenantId, movementId: id })).length) return
+        const open = await tx.listExceptions({ tenantId, movementId: id, status: 'open' })
+        if (open.length !== 1 || open[0]!.id !== x.id) return
+        const candidates = await candidatesFor(tx, m)
+        const decision = decide(m, candidates, options)
+        if (decision.outcome !== 'allocate' || !decision.identifier) return
+        if (!full && !changed.has(decision.expectationId)) return
+        const decidedAt = new Date()
+        const snapshot = snapshotDecision(m, candidates, decision, options, decidedAt)
+        await tx.recordDecision({ tenantId, movementId: id, decidedAt, snapshot })
+        await tx.resolveException(tenantId, x.id, { status: 'resolved', note: 'Rematched by ' + decision.strategy })
+        const result = await allocateDecision(tx, m, decision, snapshot)
+        await postMovement(tx, tenantId, id, options)
+        return result
+      })
+      if (outcome) report[outcome]++
+    }
+    if (page.length < limit) break
+  }
+  // Advance only after the complete pass. A retry sees already settled movements as ineligible.
+  await store.transaction(async tx => {
+    const current = await tx.getCursor(key)
+    if (current === null || Number(current) < latest) await tx.setCursor(key, String(latest))
+  })
+  return report
 }

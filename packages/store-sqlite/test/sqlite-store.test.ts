@@ -216,7 +216,7 @@ describe('SqliteStore', () => {
 
   it('refuses to edit or delete posted journal entries', async () => {
     const filename = await journaled()
-    const db = new Database(filename)
+    const db = rawDatabase(filename)
     for (const sql of [
       "UPDATE journal_entries SET description = 'edited'",
       'DELETE FROM journal_entries',
@@ -226,6 +226,13 @@ describe('SqliteStore', () => {
       expect(() => db.prepare(sql).run()).toThrow(/append-only/)
     }
     db.close()
+    // A connection without nostro's functions cannot run the delete triggers' checks, so the delete still fails.
+    const plain = rawDatabase(filename, false)
+    expect(() => plain.prepare('DELETE FROM journal_entries').run()).toThrow(/append-only|no such function/)
+    expect(() => plain.prepare('DELETE FROM journal_lines').run()).toThrow(/append-only|no such function/)
+    expect(() => plain.prepare("UPDATE journal_entries SET description = 'edited'").run()).toThrow(/append-only/)
+    expect((plain.prepare('SELECT COUNT(*) AS n FROM journal_entries').get() as { n: number }).n).toBeGreaterThan(0)
+    plain.close()
   })
 
   it('doctor() reports unbalanced data written with the checks removed', async () => {

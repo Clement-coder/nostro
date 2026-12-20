@@ -11,9 +11,10 @@
 > (`@nostro-labs/store-postgres`) and MySQL (`@nostro-labs/store-mysql`) stores that pass one
 > shared conformance suite, and Horizon ingestion
 > (effects and fees) through a bounded `sync()` loop, matching through `reconcile()`, and a
-> double-entry journal posted as movements are decided, with CSV export, `doctor()`, which checks
-> all three invariants, a `nostro` command line over all of it (`@nostro-labs/cli`), and an HTTP API with
-> signed webhooks (`@nostro-labs/server`, `nostro serve`), with an OpenAPI document and a container image.
+> double-entry journal posted as movements are decided, Stellar RPC ingestion for SEP-41 contract
+> tokens, with CSV export, `doctor()`, which checks all three invariants, a `nostro` command line over
+> all of it (`@nostro-labs/cli`), and an HTTP API with signed webhooks (`@nostro-labs/server`,
+> `nostro serve`), with an OpenAPI document and a container image.
 > Nothing here is production-ready yet, and this README marks what exists versus what doesn't. See
 > [Roadmap](#roadmap).
 
@@ -69,6 +70,25 @@ for (const source of [
   const report = await sync({ store, source, tenantId: 'acme', accounts: ['G...'] })
   console.log(source.name, report.inserted, 'new movements', report.errors)
 }
+```
+
+SEP-41 token contracts are read from Stellar RPC as well; the account comes from each pull, so one
+source can watch the same token for every account:
+
+```ts
+import { RpcTokenEventsSource, StellarRpcClient } from '@nostro-labs/nostro'
+
+const source = new RpcTokenEventsSource({
+  client: new StellarRpcClient({ url: 'https://soroban-testnet.stellar.org' }),
+  network: 'testnet',
+  tokens: [{ id: 'C...', decimals: 7 }],
+})
+```
+
+Or from the CLI:
+
+```sh
+nostro sync --account G... --rpc https://soroban-testnet.stellar.org --token C...:7
 ```
 
 `sync()` is bounded and resumable: call it again to continue. The cursor advances in the same
@@ -202,7 +222,8 @@ API keys are never dumped (`nostro load` reports how many were left out); issue 
 |---|---|---|
 | 0.1 | Horizon ingestion, matching (muxed/memo/amount), exceptions, double-entry journal + CSV, invariants, CLI, server | released |
 | 0.2 | Chart of accounts, accounting periods, QuickBooks / Xero / Beancount export | planned |
-| 0.3 | Stellar RPC source for SEP-41 contract tokens, archive fallback, contract-address watching | planned |
+| 0.3 | Stellar RPC source for SEP-41 contract tokens | implemented |
+| 0.3 | Archive fallback, contract-address watching | planned |
 | 0.4 | Exceptions UI, match hints, OpenTelemetry, anchor (SEP-24/31) awareness | planned |
 | 0.5 | Hash-chained reconciliation attestations | planned |
 

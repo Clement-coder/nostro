@@ -945,11 +945,12 @@ PRIMARY KEY (tenant_id, destination)
       WHEN nostro_event_prune_allowed() = 0 AND nostro_tenant_removal_allowed(OLD.tenant_id) = 0
       BEGIN SELECT RAISE(ABORT, 'the event log is append-only'); END;
   `,
-  // Period closes record why blockers were accepted, with their counts, so an
-  // audit can see what a close deliberately went ahead without.
+  // Tenant-scoped keyset pages must not scan other tenants' sequence rows.
   `
-    ALTER TABLE journal_period_actions ADD COLUMN accepted_open TEXT;
-    ALTER TABLE journal_period_actions ADD COLUMN blocker_counts TEXT NOT NULL DEFAULT '{}';
+    CREATE INDEX IF NOT EXISTS movements_tenant_seq ON movements (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS expectations_tenant_seq ON expectations (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS exceptions_tenant_seq ON exceptions (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS journal_entries_tenant_seq ON journal_entries (tenant_id, seq);
   `,
 ]
 

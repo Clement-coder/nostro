@@ -7,6 +7,8 @@ export type ProblemCode =
   | 'unauthorized'
   | 'forbidden'
   | 'invalid_request'
+  | 'body_too_large'
+  | 'unsupported_media_type'
   | 'invalid_expectation'
   | 'invalid_resolution'
   | 'resolution_refused'
@@ -42,6 +44,8 @@ const TITLES: Readonly<Record<number, string>> = {
   404: 'Not Found',
   409: 'Conflict',
   410: 'Gone',
+  413: 'Content Too Large',
+  415: 'Unsupported Media Type',
   422: 'Unprocessable Content',
   429: 'Too Many Requests',
   500: 'Internal Server Error',
