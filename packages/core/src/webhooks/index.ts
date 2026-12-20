@@ -18,10 +18,10 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { DeliveryOutcome, Store } from '../store/index.js'
 import { eventCursorKey, outboxEventJson } from '../store/index.js'
-import { parseSignature, SIGNATURE_HEADER, type VerifyOptions } from './parse.js'
+import { parseSignatures, SIGNATURE_HEADER, type VerifyOptions } from './parse.js'
 
-export { parseSignature, SIGNATURE_HEADER } from './parse.js'
-export type { ParsedSignature, VerifyOptions } from './parse.js'
+export { parseSignature, parseSignatures, SIGNATURE_HEADER } from './parse.js'
+export type { ParsedSignature, ParsedSignatures, VerifyOptions } from './parse.js'
 
 /** Shorter secrets can be guessed; generate them with `openssl rand -hex 32`. */
 export const MIN_WEBHOOK_SECRET_LENGTH = 32
@@ -29,22 +29,32 @@ export const MIN_WEBHOOK_SECRET_LENGTH = 32
 const hmac = (secret: string, t: number, body: string) =>
   createHmac('sha256', secret).update(`${t}.${body}`, 'utf8').digest('hex')
 
-/** The `Nostro-Signature` value for a body sent at `t` (unix seconds). */
-export function signWebhook(secret: string, body: string, t: number): string {
-  return `t=${t},v1=${hmac(secret, t, body)}`
+/**
+ * The `Nostro-Signature` value for a body sent at `t` (unix seconds). During a rotation pass the old
+ * secret too: the header is `t=...,v1=<new>,v1=<old>`, the old one last because a receiver on an
+ * older `verifyWebhook()` checks only the last value.
+ */
+export function signWebhook(secret: string, body: string, t: number, previousSecret?: string): string {
+  const current = `t=${t},v1=${hmac(secret, t, body)}`
+  return previousSecret === undefined ? current : `${current},v1=${hmac(previousSecret, t, body)}`
 }
 
-/** True only for a body signed with `secret` within the tolerance. */
+/** True only for a body signed with `secret` (or any of `secrets`) within the tolerance. */
 export function verifyWebhook(options: VerifyOptions): boolean {
   const { secret, header, body } = options
   if (typeof header !== 'string') return false
   const now = Math.floor((options.now ?? (() => new Date()))().getTime() / 1000)
-  const signature = parseSignature(header, now, options.toleranceSeconds ?? 300)
+  const signature = parseSignatures(header, now, options.toleranceSeconds ?? 300)
   if (signature === null) return false
-  return timingSafeEqual(
-    Buffer.from(hmac(secret, signature.t, body), 'hex'),
-    Buffer.from(signature.v1, 'hex'),
-  )
+  // Every candidate is compared, so the time taken does not show which one matched.
+  let ok = false
+  for (const candidate of new Set([secret, ...(options.secrets ?? [])])) {
+    const expected = Buffer.from(hmac(candidate, signature.t, body), 'hex')
+    for (const given of signature.v1) {
+      if (timingSafeEqual(expected, Buffer.from(given, 'hex'))) ok = true
+    }
+  }
+  return ok
 }
 
 export interface DeliverOptions {

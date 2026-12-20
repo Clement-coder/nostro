@@ -7,7 +7,23 @@
  * of values) as a backstop behind the shared rules in `nostro`.
  *
  * Append new migrations; never edit one that has shipped.
+ *
+ * How to add a new value to a closed list (e.g. EXCEPTION_CODES, LINE_ROLES, EVENT_TYPES):
+ * 1. Add the value to the exported constant in `@nostro-labs/nostro`.
+ * 2. Leave existing migrations untouched with their literal lists so their checksums never change.
+ * 3. Append a new migration that updates the CHECK constraint using the imported list from `@nostro-labs/nostro`.
+ * 4. Update `SCHEMA_LISTS` and regenerate `schema-manifest.json`.
  */
+import {
+  DISPOSITIONS as CORE_DISPOSITIONS,
+  EVENT_TYPES as CORE_EVENT_TYPES,
+  EXCEPTION_CODES as CORE_EXCEPTION_CODES,
+  EXPECTATION_STATUSES as CORE_EXPECTATION_STATUSES,
+  JOURNAL_ENTRY_KINDS as CORE_JOURNAL_ENTRY_KINDS,
+  LINE_ROLES as CORE_LINE_ROLES,
+  MOVEMENT_KINDS as CORE_MOVEMENT_KINDS,
+  migrationChecksum,
+} from '@nostro-labs/nostro'
 
 const SCHEMA_RE = /^[a-z_][a-z0-9_]{0,62}$/
 
@@ -57,6 +73,7 @@ export const TENANT_TABLES = [
   'journal_period_actions',
   'expectation_reference_index',
   'exports',
+  'export_batches',
   'accrual_modes',
   'event_prune_state',
   'movement_valuations',
@@ -76,11 +93,15 @@ export const RLS_TENANT_SETTING = 'nostro.tenant'
 export const RLS_BYPASS_SETTING = 'nostro.migrate_bypass'
 
 /** Idempotent RLS policy statements, also used to retarget a custom tenant setting. */
-export function rlsPolicySql(schema: string, setting: string = RLS_TENANT_SETTING): string {
+export function rlsPolicySql(
+  schema: string,
+  setting: string = RLS_TENANT_SETTING,
+  tables: readonly string[] = TENANT_TABLES,
+): string {
   if (!/^[a-z_][a-z0-9_.]*$/.test(setting)) {
     throw new Error(`Invalid tenant setting ${JSON.stringify(setting)}: use lowercase letters, digits, _ and .`)
   }
-  return TENANT_TABLES.map((table) => `
+  return tables.map((table) => `
     ALTER TABLE ${schema}.${table} ENABLE ROW LEVEL SECURITY;
     ALTER TABLE ${schema}.${table} FORCE ROW LEVEL SECURITY;
     DROP POLICY IF EXISTS ${table}_tenant ON ${schema}.${table};
@@ -772,7 +793,7 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
 
   // Row-level security is available in the schema. Applications opt in by
   // setting the tenant GUC; the migration bypass is set only by migrate().
-  (s) => rlsPolicySql(s),
+  (s) => rlsPolicySql(s, RLS_TENANT_SETTING, TENANT_TABLES.filter((table) => table !== 'export_batches')),
   // 19: the engine decision behind every automatic allocation and every other
   // decided disposition, for audit and read-only replay.
   (s) => `
@@ -829,5 +850,101 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
       END LOOP;
     END $do$;
     ALTER TABLE ${s}.events ADD CONSTRAINT events_type_check CHECK (type IN (${EVENT_TYPES}));
+  `,  // Numbered export batches. Each mark from `exports` becomes batch 0.
+  (s) => `
+    CREATE TABLE IF NOT EXISTS ${s}.export_batches (
+      tenant_id   text NOT NULL,
+      destination text NOT NULL,
+      number      integer NOT NULL CHECK (number >= 0),
+      format      text NOT NULL,
+      first_seq   bigint NOT NULL,
+      last_seq    bigint NOT NULL,
+      entity_id   text,
+      line_count  integer NOT NULL,
+      totals      jsonb NOT NULL,
+      checksum    text NOT NULL,
+      created_at  timestamptz NOT NULL,
+      PRIMARY KEY (tenant_id, destination, number)
+    );
+    INSERT INTO ${s}.export_batches (tenant_id, destination, number, format, first_seq, last_seq, entity_id, line_count, totals, checksum, created_at)
+      SELECT tenant_id, destination, 0, '', 1, last_seq, NULL, 0, '{}', '', last_exported_at FROM ${s}.exports
+      ON CONFLICT DO NOTHING;
+    ${rlsPolicySql(s, RLS_TENANT_SETTING, ['export_batches'])}
+  `,
+  // Store SHA-256 checksums on applied migrations.
+  (s) => `
+    ALTER TABLE ${s}.migrations ADD COLUMN IF NOT EXISTS checksum text;
+  `,
+  // Tenant removal audit log and tenant-scoped delete guards on append-only tables.
+  (s) => `
+    CREATE TABLE IF NOT EXISTS ${s}.tenant_removals (
+      id                text PRIMARY KEY,
+      removed_tenant_id text NOT NULL,
+      removed_at        timestamptz NOT NULL,
+      actor             text NOT NULL,
+      reason            text NOT NULL,
+      row_counts        jsonb NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS tenant_removals_tenant ON ${s}.tenant_removals (removed_tenant_id, removed_at);
+
+    CREATE OR REPLACE FUNCTION ${s}.journal_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'DELETE' AND TG_LEVEL = 'ROW'
+         AND NULLIF(current_setting('nostro.tenant_removal', true), '') = OLD.tenant_id THEN
+        RETURN OLD;
+      END IF;
+      RAISE EXCEPTION 'the journal is append-only' USING ERRCODE = 'check_violation';
+    END $$;
+
+    CREATE OR REPLACE FUNCTION ${s}.journal_period_actions_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'DELETE' AND TG_LEVEL = 'ROW'
+         AND NULLIF(current_setting('nostro.tenant_removal', true), '') = OLD.tenant_id THEN
+        RETURN OLD;
+      END IF;
+      RAISE EXCEPTION 'journal period actions are append-only' USING ERRCODE = 'check_violation';
+    END $$;
+
+    CREATE OR REPLACE FUNCTION ${s}.events_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'DELETE' AND TG_LEVEL = 'ROW' AND (
+           current_setting('nostro.event_prune', true) = 'on'
+           OR NULLIF(current_setting('nostro.tenant_removal', true), '') = OLD.tenant_id
+         ) THEN
+        RETURN OLD;
+      END IF;
+      RAISE EXCEPTION 'the event log is append-only' USING ERRCODE = 'check_violation';
+    END $$;
+  `,
+  // Tenant-scoped keyset pages must not scan other tenants' sequence rows.
+  (s) => `
+    CREATE INDEX IF NOT EXISTS movements_tenant_seq ON ${s}.movements (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS expectations_tenant_seq ON ${s}.expectations (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS exceptions_tenant_seq ON ${s}.exceptions (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS journal_entries_tenant_seq ON ${s}.journal_entries (tenant_id, seq);
   `,
 ]
+
+export const SCHEMA_LISTS = {
+  movementKinds: CORE_MOVEMENT_KINDS,
+  dispositions: CORE_DISPOSITIONS,
+  expectationStatuses: CORE_EXPECTATION_STATUSES,
+  exceptionCodes: CORE_EXCEPTION_CODES,
+  lineRoles: CORE_LINE_ROLES,
+  journalEntryKinds: CORE_JOURNAL_ENTRY_KINDS,
+  eventTypes: CORE_EVENT_TYPES,
+} as const
+
+const CANONICAL_SCHEMA = '"__nostro_schema__"'
+
+export const MIGRATION_CHECKSUMS: readonly string[] = MIGRATIONS.map((m) =>
+  migrationChecksum(m(CANONICAL_SCHEMA)),
+)
+
+/** Known checksums from published 0.1.0 releases for historical migrations. */
+export const KNOWN_010_CHECKSUMS: Readonly<Record<number, readonly string[]>> = {}
+
+export function isAcceptedMigrationChecksum(version: number, checksum: string): boolean {
+  if (MIGRATION_CHECKSUMS[version - 1] === checksum) return true
+  return KNOWN_010_CHECKSUMS[version]?.includes(checksum) ?? false
+}

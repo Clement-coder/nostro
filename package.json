@@ -11,12 +11,15 @@
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint .",
-    "format": "prettier --write ."
+    "contracts:generate": "node scripts/check-api-contracts.mjs generate",
+    "contracts:check": "node scripts/check-api-contracts.mjs check"
   },
   "devDependencies": {
     "@nostro-labs/nostro": "workspace:*",
     "@types/node": "^22.10.0",
+    "eslint": "^9.39.5",
     "typescript": "^5.7.2",
+    "typescript-eslint": "^8.76.0",
     "vitest": "^2.1.8"
   },
   "pnpm": {
