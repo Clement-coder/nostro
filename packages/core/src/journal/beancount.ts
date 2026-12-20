@@ -11,6 +11,8 @@ interface ExportSnapshot {
   readonly throughSeq: number
   readonly openDates: ReadonlyMap<string, string>
   readonly accounts: ReadonlyMap<string, string>
+  /** Accounts an earlier batch (entries up to `afterSeq`) already opened, with their dates. */
+  readonly opened: ReadonlyMap<string, string>
 }
 
 function beancountAccount(code: string): string {
@@ -63,7 +65,28 @@ async function validate(options: JournalBeancountOptions): Promise<ExportSnapsho
     }
   }
   for (const asset of assets) commodityFor(asset, options.commodityMap)
-  return { throughSeq, openDates, accounts }
+
+  // A later batch opens only accounts no earlier batch opened, and an entry
+  // dated before an account's open date would fail bean-check when joined.
+  const opened = new Map<string, string>()
+  if (options.afterSeq !== undefined) {
+    const { afterSeq: _after, from: _from, to: _to, ...earlier } = options
+    for await (const entry of journalEntries({ ...earlier, throughSeq: options.afterSeq })) {
+      const date = entry.effectiveAt.toISOString().slice(0, 10)
+      for (const line of entry.lines) {
+        if (options.entityId !== undefined && line.entityId !== options.entityId) continue
+        const account = beancountAccount(line.account)
+        if (!opened.has(account) || date < opened.get(account)!) opened.set(account, date)
+      }
+    }
+    for (const [account, date] of openDates) {
+      const openedOn = opened.get(account)
+      if (openedOn !== undefined && date < openedOn) {
+        throw new Error(`An entry on ${date} posts to ${account}, which an earlier batch opened on ${openedOn}; Beancount would refuse it.`)
+      }
+    }
+  }
+  return { throughSeq, openDates, accounts, opened }
 }
 
 const quoted = (text: string): string => JSON.stringify(text)
@@ -75,7 +98,7 @@ function transactionHeader(entry: JournalEntry): string {
 /** Beancount ledger text, with validated accounts, per-issuer commodities and open directives. */
 export async function* journalBeancountRows(options: JournalBeancountOptions): AsyncGenerator<string> {
   const snapshot = await validate(options)
-  const accountNames = [...snapshot.accounts.keys()].sort()
+  const accountNames = [...snapshot.accounts.keys()].filter((account) => !snapshot.opened.has(account)).sort()
   for (const account of accountNames) {
     yield `${snapshot.openDates.get(account)!} open ${account}\n`
   }

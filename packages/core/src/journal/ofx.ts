@@ -1,15 +1,18 @@
 import { createHash } from 'node:crypto'
 import type { AssetId } from '../money/index.js'
 import { Money, NATIVE, STROOP_DECIMALS } from '../money/index.js'
-import type { JournalEntry, JournalLine } from '../model/index.js'
+import type { JournalEntry } from '../model/index.js'
 import { ValidationError } from '../model/index.js'
 import type { Store } from '../store/index.js'
 
 export interface WalletStatementOptions {
   readonly store: Store
   readonly tenantId: string
+  /** A Stellar address (G...), or a full ledger account code such as assets:stellar:public:G.... */
   readonly account: string
   readonly asset: AssetId
+  /** Which network, when the address has records on more than one. */
+  readonly network?: string
   readonly entityId?: string
   readonly from: Date
   readonly to: Date
@@ -24,12 +27,15 @@ export interface WalletStatementLine {
   readonly direction: 'credit' | 'debit'
   readonly counterparty: string | null
   readonly txHash: string | null
+  /** The invoice references this line pays, from the movement's allocations; joined by ", ". */
   readonly expectationReference: string | null
   readonly description: string
 }
 
 export interface WalletStatement {
   readonly account: string
+  /** The OFX ACCTID: at most 22 characters, distinct per network, address and asset. */
+  readonly accountId: string
   readonly asset: AssetId
   readonly currencyCode: string
   readonly from: Date
@@ -76,19 +82,66 @@ function fitId(tenantId: string, account: string, assetId: AssetId, entryId: str
     .digest('hex')
 }
 
+const ADDRESS = /^G[A-Z2-7]{55}$/
+
+/** ACCTID: the address's last 8 characters, a dash, 13 hex of SHA-256 over network, address and asset. */
+export function ofxAccountId(network: string, address: string, assetId: AssetId): string {
+  const digest = createHash('sha256').update([network, address, assetId].join('\u0000')).digest('hex')
+  return `${address.slice(-8)}-${digest.slice(0, 13)}`
+}
+
+interface Wallet {
+  /** The address, or null when a custom ledger code was given. */
+  readonly address: string | null
+  /** The ledger code FITIDs are computed over; unchanged from earlier versions. */
+  readonly code: string
+  readonly network: string | null
+  /** Match cash lines by ledger code (a code was given) rather than by the movement's account. */
+  readonly byCode: boolean
+}
+
+function parseWallet(account: string, network: string | undefined): Wallet {
+  if (ADDRESS.test(account)) return { address: account, code: '', network: network ?? null, byCode: false }
+  const parts = account.split(':')
+  const last = parts[parts.length - 1]!
+  if (parts.length === 4 && parts[0] === 'assets' && parts[1] === 'stellar' && ADDRESS.test(last)) {
+    if (network !== undefined && network !== parts[2]) {
+      throw new ValidationError('network', `does not match the account code ${account}`)
+    }
+    return { address: last, code: account, network: parts[2]!, byCode: true }
+  }
+  return { address: null, code: account, network: network ?? null, byCode: true }
+}
+
 export async function walletStatement(options: WalletStatementOptions): Promise<WalletStatement> {
   const currencyCode = resolveCurrencyCode(options.asset, options.currencyCode)
   const pageSize = options.pageSize ?? 500
+  const wallet = parseWallet(options.account, options.network)
+  const { store, tenantId } = options
+
+  const openings = wallet.address === null
+    ? []
+    : (await store.listAccountOpenings({ tenantId, account: wallet.address }))
+        .filter((opening) => wallet.network === null || opening.network === wallet.network)
+  const networks = new Set(openings.map((opening) => opening.network))
+
   let afterSeq: number | undefined
   let decimals = STROOP_DECIMALS
   let decimalsKnown = false
-  let openingRaw = 0n
-  let rangeRaw = 0n
-  const lines: WalletStatementLine[] = []
+  let seen = false
+  const candidates: { readonly entry: JournalEntry; readonly lineNo: number; readonly amount: Money; readonly network: string | null; readonly counterparty: string | null; readonly txHash: string | null }[] = []
+
+  const useDecimals = (amount: Money) => {
+    if (decimalsKnown && amount.decimals !== decimals) {
+      throw new ValidationError('asset', `has mixed decimals for ${options.asset}`)
+    }
+    decimals = amount.decimals
+    decimalsKnown = true
+  }
 
   for (;;) {
-    const page = await options.store.listJournalEntries({
-      tenantId: options.tenantId,
+    const page = await store.listJournalEntries({
+      tenantId,
       ...(options.entityId === undefined ? {} : { entityId: options.entityId }),
       limit: pageSize,
       ...(afterSeq === undefined ? {} : { afterSeq }),
@@ -97,62 +150,131 @@ export async function walletStatement(options: WalletStatementOptions): Promise<
     if (page.length === 0) break
     afterSeq = page[page.length - 1]!.seq
 
-    const selected: { readonly entry: JournalEntry; readonly line: JournalLine; readonly lineNo: number; readonly amount: Money }[] = []
+    const movementIds = [...new Set(page.flatMap((entry) => entry.movementId === null ? [] : [entry.movementId]))]
+    const movements = new Map((await store.listMovements({ tenantId, ids: movementIds })).map((m) => [m.id, m]))
+
     for (const entry of page) {
+      // Opening balances come from the account opening, not its journal entry.
+      if (wallet.address !== null && openings.length > 0 && entry.kind === 'opening') continue
+      const movement = entry.movementId === null ? undefined : movements.get(entry.movementId)
       for (const [index, line] of entry.lines.entries()) {
         if (options.entityId !== undefined && line.entityId !== options.entityId) continue
-        if (line.role !== 'cash' || line.account !== options.account || line.amount.asset !== options.asset) continue
-        if (decimalsKnown && line.amount.decimals !== decimals) {
-          throw new ValidationError('asset', `has mixed decimals for ${options.asset}`)
+        if (line.role !== 'cash' || line.amount.asset !== options.asset) continue
+        let network: string | null = null
+        if (!wallet.byCode) {
+          // Found by role and the movement's account, so custom charts work.
+          if (movement === undefined || movement.account !== wallet.address) continue
+          if (wallet.network !== null && movement.network !== wallet.network) continue
+          network = movement.network
+          networks.add(network)
+        } else {
+          if (line.account !== wallet.code) continue
+          if (movement !== undefined) networks.add(movement.network)
         }
-        if (!decimalsKnown) {
-          decimals = line.amount.decimals
-          decimalsKnown = true
-        }
-        const amount = line.side === 'debit' ? line.amount : line.amount.negate()
-        if (entry.effectiveAt < options.from) openingRaw += amount.raw
-        else {
-          rangeRaw += amount.raw
-          selected.push({ entry, line, lineNo: index + 1, amount })
-        }
+        useDecimals(line.amount)
+        seen = true
+        candidates.push({
+          entry,
+          lineNo: index + 1,
+          amount: line.side === 'debit' ? line.amount : line.amount.negate(),
+          network,
+          counterparty: movement?.counterparty ?? null,
+          txHash: movement?.txHash ?? null,
+        })
       }
     }
-
-    const movementIds = [...new Set(selected.flatMap(({ entry }) => entry.movementId === null ? [] : [entry.movementId]))]
-    const expectationIds = [...new Set(selected.flatMap(({ line }) => line.expectationId === null ? [] : [line.expectationId]))]
-    const [movements, expectations] = await Promise.all([
-      options.store.listMovements({ tenantId: options.tenantId, ids: movementIds }),
-      options.store.listExpectations({ tenantId: options.tenantId, ids: expectationIds }),
-    ])
-    const txHashes = new Map(movements.map((movement) => [movement.id, movement.txHash]))
-    const counterparties = new Map(movements.map((movement) => [movement.id, movement.counterparty]))
-    const references = new Map(expectations.map((expectation) => [expectation.id, expectation.reference]))
-
-    for (const { entry, line, lineNo, amount } of selected) {
-      const txHash = entry.movementId === null ? null : (txHashes.get(entry.movementId) ?? null)
-      lines.push({
-        id: fitId(options.tenantId, options.account, options.asset, entry.id, lineNo),
-        effectiveAt: entry.effectiveAt,
-        amount,
-        direction: amount.raw > 0n ? 'credit' : 'debit',
-        counterparty: entry.movementId === null ? null : (counterparties.get(entry.movementId) ?? null),
-        txHash,
-        expectationReference: line.expectationId === null ? null : (references.get(line.expectationId) ?? null),
-        description: entry.description,
-      })
-    }
-
     if (page.length < pageSize) break
   }
 
-  const openingBalance = Money.fromRaw(openingRaw, options.asset, decimals)
+  if (!wallet.byCode && networks.size > 1) {
+    throw new ValidationError('network', `is required: ${wallet.address} has records on ${[...networks].sort().join(' and ')}`)
+  }
+  const opening = openings.find((o) => o.balances.some((b) => b.amount.asset === options.asset)) ?? openings[0]
+  if (!seen && opening === undefined) {
+    throw new ValidationError('account', `has no movements and no opening for ${options.asset}: ${options.account}`)
+  }
+  const network = wallet.network ?? ([...networks].sort()[0] ?? null)
+  const code = wallet.byCode ? wallet.code : `assets:stellar:${network ?? 'public'}:${wallet.address}`
+
+  let openingRaw = 0n
+  let rangeRaw = 0n
+  const lines: WalletStatementLine[] = []
+  const openingBalance = opening?.balances.find((b) => b.amount.asset === options.asset)?.amount
+  if (opening !== undefined && openingBalance !== undefined) {
+    useDecimals(openingBalance)
+    if (opening.occurredAt < options.from) openingRaw += openingBalance.raw
+    else if (opening.occurredAt < options.to) {
+      rangeRaw += openingBalance.raw
+      lines.push({
+        id: fitId(tenantId, code, options.asset, `opening:${opening.id}`, 1),
+        effectiveAt: opening.occurredAt,
+        amount: openingBalance,
+        direction: openingBalance.raw >= 0n ? 'credit' : 'debit',
+        counterparty: null,
+        txHash: null,
+        expectationReference: null,
+        description: opening.note ?? `Opening balance at ledger ${opening.ledger}`,
+      })
+    }
+  }
+
+  const inRange = candidates.filter((c) => {
+    if (c.entry.effectiveAt < options.from) {
+      openingRaw += c.amount.raw
+      return false
+    }
+    rangeRaw += c.amount.raw
+    return true
+  })
+
+  // References come from the movement's allocations (and any line expectation).
+  const inRangeMovements = [...new Set(inRange.flatMap((c) => c.entry.movementId === null ? [] : [c.entry.movementId]))]
+  const allocations = inRangeMovements.length === 0 ? [] : await store.listAllocations({ tenantId, movementIds: inRangeMovements })
+  const lineExpectations = inRange.flatMap((c) => c.entry.lines[c.lineNo - 1]!.expectationId ?? [])
+  const expectationIds = [...new Set([...allocations.map((a) => a.expectationId), ...lineExpectations])]
+  const references = new Map(
+    (expectationIds.length === 0 ? [] : await store.listExpectations({ tenantId, ids: expectationIds })).map((e) => [e.id, e.reference]),
+  )
+  const byMovement = new Map<string, string[]>()
+  for (const allocation of allocations) {
+    const reference = references.get(allocation.expectationId)
+    if (reference === undefined) continue
+    const list = byMovement.get(allocation.movementId) ?? []
+    if (!list.includes(reference)) list.push(reference)
+    byMovement.set(allocation.movementId, list)
+  }
+
+  for (const c of inRange) {
+    const own = c.entry.lines[c.lineNo - 1]!.expectationId
+    const refs = [
+      ...(own === null ? [] : [references.get(own)].filter((r): r is string => r !== undefined)),
+      ...(c.entry.movementId === null ? [] : (byMovement.get(c.entry.movementId) ?? [])),
+    ].filter((r, i, all) => all.indexOf(r) === i)
+    lines.push({
+      id: fitId(tenantId, code, options.asset, c.entry.id, c.lineNo),
+      effectiveAt: c.entry.effectiveAt,
+      amount: c.amount,
+      direction: c.amount.raw > 0n ? 'credit' : 'debit',
+      counterparty: c.counterparty,
+      txHash: c.txHash,
+      expectationReference: refs.length === 0 ? null : refs.join(', '),
+      description: c.entry.description,
+    })
+  }
+  lines.sort((a, b) => a.effectiveAt.getTime() - b.effectiveAt.getTime())
+
+  const accountId = wallet.address === null
+    ? `${createHash('sha256').update(code).digest('hex').slice(0, 8)}-${createHash('sha256').update([code, options.asset].join('\u0000')).digest('hex').slice(0, 13)}`
+    : ofxAccountId(network ?? 'public', wallet.address, options.asset)
+
   return {
-    account: options.account,
+    account: code,
+    accountId,
     asset: options.asset,
     currencyCode,
     from: options.from,
     to: options.to,
-    openingBalance,
+    openingBalance: Money.fromRaw(openingRaw, options.asset, decimals),
     closingBalance: Money.fromRaw(openingRaw + rangeRaw, options.asset, decimals),
     lines,
   }
@@ -163,69 +285,80 @@ function ofxDate(date: Date): string {
   return `${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}${iso.slice(11, 13)}${iso.slice(14, 16)}${iso.slice(17, 19)}.${iso.slice(20, 23)}`
 }
 
-function cdata(text: string): string {
-  return `<![CDATA[${text.replaceAll(']]>', ']]]]><![CDATA[>')}]]>`
+function xml(text: string): string {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }
 
+/** Cut to at most `max` characters (code points), never inside a surrogate pair. */
+export function cut(text: string, max: number): string {
+  const chars = [...text]
+  return chars.length <= max ? text : chars.slice(0, max).join('')
+}
+
+/** A short counterparty for NAME: GABC…WXYZ. */
+function shortAddress(address: string): string {
+  return address.length <= 32 ? address : `${address.slice(0, 4)}...${address.slice(-4)}`
+}
+
+/** OFX 2.2 limits (specification section numbers in docs/journal.md). */
+export const OFX_LIMITS = { ACCTID: 22, NAME: 32, MEMO: 255, FITID: 255 } as const
+
+/** An OFX 2.2 (XML) bank statement. */
 export function renderOfx(statement: WalletStatement): string {
+  const el = (name: string, value: string) => `<${name}>${xml(value)}</${name}>`
   const rows: string[] = [
-    'OFXHEADER:100',
-    'DATA:OFXSGML',
-    'VERSION:202',
-    'SECURITY:NONE',
-    'ENCODING:UTF-8',
-    'COMPRESSION:NONE',
-    'OLDFILEUID:NONE',
-    'NEWFILEUID:NONE',
-    '',
+    '<?xml version="1.0" encoding="UTF-8" standalone="no"?>',
+    '<?OFX OFXHEADER="200" VERSION="220" SECURITY="NONE" OLDFILEUID="NONE" NEWFILEUID="NONE"?>',
     '<OFX>',
     '<SIGNONMSGSRSV1>',
     '<SONRS>',
     '<STATUS>',
-    '<CODE>0',
-    '<SEVERITY>INFO',
+    el('CODE', '0'),
+    el('SEVERITY', 'INFO'),
     '</STATUS>',
-    `<DTSERVER>${ofxDate(statement.to)}`,
-    '<LANGUAGE>ENG',
+    el('DTSERVER', ofxDate(statement.to)),
+    el('LANGUAGE', 'ENG'),
     '</SONRS>',
     '</SIGNONMSGSRSV1>',
     '<BANKMSGSRSV1>',
     '<STMTTRNRS>',
-    '<TRNUID>1',
+    el('TRNUID', '1'),
     '<STATUS>',
-    '<CODE>0',
-    '<SEVERITY>INFO',
+    el('CODE', '0'),
+    el('SEVERITY', 'INFO'),
     '</STATUS>',
     '<STMTRS>',
-    `<CURDEF>${statement.currencyCode}`,
+    el('CURDEF', statement.currencyCode),
     '<BANKACCTFROM>',
-    '<BANKID>NOSTRO',
-    `<ACCTID>${statement.account}`,
-    '<ACCTTYPE>CHECKING',
+    el('BANKID', 'NOSTRO'),
+    el('ACCTID', cut(statement.accountId, OFX_LIMITS.ACCTID)),
+    el('ACCTTYPE', 'CHECKING'),
     '</BANKACCTFROM>',
     '<BANKTRANLIST>',
-    `<DTSTART>${ofxDate(statement.from)}`,
-    `<DTEND>${ofxDate(statement.to)}`,
+    el('DTSTART', ofxDate(statement.from)),
+    el('DTEND', ofxDate(statement.to)),
   ]
 
   for (const line of statement.lines) {
-    const checkNumber = line.txHash ?? line.expectationReference
+    const name = line.expectationReference ?? (line.counterparty === null ? 'NOSTRO' : shortAddress(line.counterparty))
+    const memo = line.txHash === null ? line.description : `${line.txHash} ${line.description}`
     rows.push(
       '<STMTTRN>',
-      `<TRNTYPE>${line.amount.raw >= 0n ? 'CREDIT' : 'DEBIT'}`,
-      `<DTPOSTED>${ofxDate(line.effectiveAt)}`,
-      `<TRNAMT>${line.amount.toString()}`,
-      `<FITID>${line.id}`,
+      el('TRNTYPE', line.amount.raw >= 0n ? 'CREDIT' : 'DEBIT'),
+      el('DTPOSTED', ofxDate(line.effectiveAt)),
+      el('TRNAMT', line.amount.toString()),
+      el('FITID', line.id),
+      el('NAME', cut(name, OFX_LIMITS.NAME)),
+      el('MEMO', cut(memo, OFX_LIMITS.MEMO)),
+      '</STMTTRN>',
     )
-    if (checkNumber !== null) rows.push(`<CHECKNUM>${checkNumber}`)
-    rows.push(`<NAME>${cdata(line.counterparty ?? 'NOSTRO')}`, `<MEMO>${cdata(line.description)}`, '</STMTTRN>')
   }
 
   rows.push(
     '</BANKTRANLIST>',
     '<LEDGERBAL>',
-    `<BALAMT>${statement.closingBalance.toString()}`,
-    `<BALDT>${ofxDate(statement.to)}`,
+    el('BALAMT', statement.closingBalance.toString()),
+    el('DTASOF', ofxDate(statement.to)),
     '</LEDGERBAL>',
     '</STMTRS>',
     '</STMTTRNRS>',

@@ -52,6 +52,7 @@ import type {
 import type { Money } from '../money/index.js'
 import type { AssetId } from '../money/index.js'
 import type { EventQuery, OutboxEvent, PruneEventsResult } from './events.js'
+import type { SchemaCheckResult } from './schema-manifest.js'
 import type { Schedule, ScheduleQuery } from '../model/index.js'
 export type { DecisionQuery, NewDecisionSnapshot }
 import type {
@@ -115,6 +116,11 @@ export interface AllocationQuery {
   readonly movementIds?: readonly string[]
   readonly expectationId?: string
   readonly expectationIds?: readonly string[]
+}
+
+export interface SumAllocationsQuery {
+  readonly tenantId: string
+  readonly expectationIds: readonly string[]
 }
 
 export interface ExceptionQuery {
@@ -236,6 +242,8 @@ export interface SyncStateRow {
 
 /** Read access. Every lookup is scoped by tenant; ids from another tenant read as absent. */
 export interface StoreReader extends JournalReader {
+  /** Read the private rematch position and latest invoice event in one round trip. */
+  rematchWindow(key: CursorKey): Promise<{ position: number | null; latest: number; pruned: number }>
   getEntity(tenantId: string, id: string): Promise<Entity | null>
   listEntities(query: EntityQuery): Promise<Entity[]>
   getAccountEntity(tenantId: string, network: string, account: string): Promise<AccountEntity | null>
@@ -268,6 +276,8 @@ export interface StoreReader extends JournalReader {
   getSchedule(tenantId: string, id: string): Promise<Schedule | null>
   listSchedules(query: ScheduleQuery): Promise<Schedule[]>
   listAllocations(query: AllocationQuery): Promise<Allocation[]>
+  /** Sum allocated raw amounts per expectation id, computed by the store. */
+  sumAllocations(query: SumAllocationsQuery): Promise<Map<string, bigint>>
   /** The recorded decision for a movement, including exceptions and ignores. */
   getDecision(tenantId: string, movementId: string): Promise<DecisionRecord | null>
   /** Decisions in decision order, bounded by an optional time range and limit. */
@@ -373,6 +383,8 @@ export interface StoreTx extends StoreReader, JournalTx {
 
   /** Fails with `expectation_reference_unique` if the reference is taken in this tenant. */
   insertExpectation(expectation: NewExpectation): Promise<Expectation>
+  /** Insert multiple expectations atomically. One invalid item fails the whole batch and names its index. */
+  insertExpectations(batch: readonly NewExpectation[]): Promise<Expectation[]>
   insertSchedule(schedule: NewSchedule): Promise<Schedule>
   advanceSchedule(tenantId: string, id: string, through: Date): Promise<boolean>
   endSchedule(tenantId: string, id: string, endedAt: Date): Promise<Schedule>
@@ -451,20 +463,45 @@ export interface Store extends StoreReader {
    */
   transaction<T>(fn: (tx: StoreTx) => Promise<T>): Promise<T>
   close(): Promise<void>
-  exportListBatches(tenantId: string): Promise<readonly ExportBatch[]>
+  /** The last journal seq exported to this destination: the newest batch's `lastSeq`, or null. */
   exportGetMark(tenantId: string, destination: string): Promise<string | null>
+  /**
+   * Record a batch through `lastSeq` without its contents. Prefer `exportClaimBatch`;
+   * this one is kept for callers that only track a mark.
+   */
   exportSetMark(tenantId: string, destination: string, lastSeq: number): Promise<void>
-  exportListBatches(tenantId: string): Promise<readonly ExportBatch[]>
+  /**
+   * Claim the next batch for a destination, in one statement: it succeeds only
+   * if no batch with this number exists, so of two exports that read the same
+   * last batch, exactly one claims the next. Returns null for the loser.
+   */
+  exportClaimBatch(batch: NewExportBatch): Promise<ExportBatch | null>
+  /** Batches oldest first, by destination then number. */
+  exportListBatches(tenantId: string, destination?: string): Promise<readonly ExportBatch[]>
   accrualGetMode(tenantId: string): Promise<boolean>
   postAccrualExpectation(expectationId: string, tenantId: string, direction: Direction, amount: Money, reference: string): Promise<void>
 }
 
+/** One numbered export to a destination: the journal entries `firstSeq`..`lastSeq`. */
 export interface ExportBatch {
   readonly destination: string
-  readonly last_seq: number
-  readonly last_exported_at: number
-  control_totals: string
-  checksum: string
+  /** 0 for a mark carried over from before batches; then 1, 2, ... */
+  readonly number: number
+  /** csv, quickbooks, xero or beancount; '' for batch 0 and marks without a file. */
+  readonly format: string
+  readonly firstSeq: number
+  readonly lastSeq: number
+  readonly entityId: string | null
+  readonly lineCount: number
+  /** Debit totals per asset id, as exact decimal strings. */
+  readonly totals: Readonly<Record<string, string>>
+  /** SHA-256 (hex) of the file as written; '' when there was no file. */
+  readonly checksum: string
+  readonly createdAt: Date
+}
+
+export interface NewExportBatch extends Omit<ExportBatch, 'createdAt'> {
+  readonly tenantId: string
 }
 
 /** Where a database's schema is, against where this store would take it. */
@@ -484,6 +521,8 @@ export interface MigratableStore extends Store {
   /** Apply any pending migrations. */
   migrate(): Promise<void>
   schemaVersion(): Promise<SchemaVersion>
+  /** Compare the live database schema against the expected manifest. */
+  checkSchema(): Promise<SchemaCheckResult>
 }
 
 export type ConstraintName =
@@ -558,5 +597,28 @@ export class TransactionClosedError extends StoreError {
   constructor() {
     super('TX_CLOSED', 'This transaction has already committed or rolled back.')
     this.name = 'TransactionClosedError'
+  }
+}
+
+export class SchemaVersionError extends Error {
+  constructor(
+    public readonly current: number,
+    public readonly latest: number,
+    message = `Database schema version ${current} is newer than this version of nostro supports (${latest}). Upgrade nostro; nothing was changed.`,
+  ) {
+    super(message)
+    this.name = 'SchemaVersionError'
+  }
+}
+
+export class SchemaChecksumError extends Error {
+  constructor(
+    public readonly migration: number,
+    public readonly expected: string,
+    public readonly actual: string,
+    message = `Migration ${migration} checksum mismatch (expected ${expected}, got ${actual}). The migration may have been edited after it was applied.`,
+  ) {
+    super(message)
+    this.name = 'SchemaChecksumError'
   }
 }

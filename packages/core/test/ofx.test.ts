@@ -157,7 +157,7 @@ describe('walletStatement and renderOfx', () => {
     await expect(walletStatement({ ...base, asset: NATIVE })).rejects.toThrow(ValidationError)
     await expect(walletStatement({ ...base, asset: USDC })).rejects.toThrow(/currencyCode/)
     await expect(walletStatement({ ...base, asset: USDC, currencyCode: 'XLM' })).rejects.toThrow(ValidationError)
-    await expect(walletStatement({ ...base, asset: NATIVE, currencyCode: 'USD' })).resolves.toMatchObject({ currencyCode: 'USD' })
+    await expect(walletStatement({ ...base, asset: NATIVE, currencyCode: 'USD' })).rejects.toThrow(/no movements/)
   })
 
   it('builds an exact signed, paged statement and renders stable OFX', async () => {
@@ -185,43 +185,37 @@ describe('walletStatement and renderOfx', () => {
 
     const ofx = renderOfx(statement)
     expect(ofx).toBe(renderOfx(again))
-    expect(ofx.startsWith('OFXHEADER:100\r\nDATA:OFXSGML\r\nVERSION:202\r\n')).toBe(true)
+    expect(ofx.startsWith('<?xml version="1.0" encoding="UTF-8" standalone="no"?>\r\n<?OFX OFXHEADER="200" VERSION="220"')).toBe(true)
     expect(ofx.endsWith('\r\n')).toBe(true)
     expect(ofx.replaceAll('\r\n', '')).not.toContain('\n')
-    expect(ofx).toContain('<CURDEF>USD\r\n')
-    expect(ofx).toContain('<BANKID>NOSTRO\r\n')
-    expect(ofx).toContain(`<ACCTID>${CASH}\r\n`)
-    expect(ofx).toContain('<TRNTYPE>CREDIT\r\n')
-    expect(ofx).toContain('<TRNTYPE>DEBIT\r\n')
-    expect(ofx).toContain('<DTPOSTED>20261005120000.000\r\n')
-    expect(ofx).toContain('<DTPOSTED>20261010083000.000\r\n')
-    expect(ofx).toContain('<TRNAMT>12.5000000\r\n')
-    expect(ofx).toContain('<TRNAMT>-3.2500000\r\n')
-    expect(ofx).toContain(`<FITID>${statement.lines[0]!.id}\r\n`)
-    expect(ofx).toContain(`<CHECKNUM>${HASH}\r\n`)
-    expect(ofx).toContain('<CHECKNUM>INV-63\r\n')
-    expect(ofx).toContain(`<NAME><![CDATA[${COUNTERPARTY}]]>\r\n`)
-    expect(ofx).toContain('<NAME><![CDATA[NOSTRO]]>\r\n')
-    expect(ofx).toContain('<MEMO><![CDATA[Settlement ]]]]><![CDATA[> INV-63]]>\r\n')
-    expect(ofx).toContain('<BALAMT>14.2500000\r\n')
-    expect(ofx).toContain('<BALDT>20261101000000.000\r\n')
+    expect(ofx).toContain('<CURDEF>USD</CURDEF>')
+    expect(ofx).toContain('<BANKID>NOSTRO</BANKID>')
+    expect(ofx).toContain(`<ACCTID>${statement.accountId}</ACCTID>`)
+    expect(statement.accountId.length).toBeLessThanOrEqual(22)
+    expect(ofx).toContain('<TRNTYPE>CREDIT</TRNTYPE>')
+    expect(ofx).toContain('<TRNTYPE>DEBIT</TRNTYPE>')
+    expect(ofx).toContain('<DTPOSTED>20261005120000.000</DTPOSTED>')
+    expect(ofx).toContain('<TRNAMT>12.5000000</TRNAMT>')
+    expect(ofx).toContain('<TRNAMT>-3.2500000</TRNAMT>')
+    expect(ofx).toContain(`<FITID>${statement.lines[0]!.id}</FITID>`)
+    expect(ofx).not.toContain('<CHECKNUM>')
+    expect(ofx).toContain('<NAME>GBBB...BBBB</NAME>')
+    expect(ofx).toContain('<NAME>INV-63</NAME>')
+    expect(ofx).toContain(`<MEMO>${HASH} Settlement ]]&gt; INV-63</MEMO>`)
+    expect(ofx).toContain('<BALAMT>14.2500000</BALAMT>')
+    expect(ofx).toContain('<DTASOF>20261101000000.000</DTASOF>')
+    expect(ofx).not.toContain('<BALDT>')
     expect(ofx).not.toContain(PAYER_MEMO)
     expect(ofx).not.toContain('Reclass')
     expect(ofx).not.toContain('At exclusive end')
   })
 
-  it('uses the asset decimals for a zero balance when the journal is empty', async () => {
-    const statement = await walletStatement({
-      store: makeStore(),
-      tenantId: T,
-      account: CASH,
-      asset: USDC,
-      from: FROM,
-      to: TO,
-      currencyCode: 'USD',
-    })
-    expect(statement.openingBalance.toString()).toBe('0.0000000')
-    expect(statement.closingBalance.toString()).toBe('0.0000000')
-    expect(statement.lines).toEqual([])
+  it('refuses a wallet with no movements and no opening', async () => {
+    await expect(walletStatement({
+      store: makeStore(), tenantId: T, account: CASH, asset: USDC, from: FROM, to: TO, currencyCode: 'USD',
+    })).rejects.toThrow(/no movements and no opening/)
+    await expect(walletStatement({
+      store: makeStore(), tenantId: T, account: ACCOUNT, asset: USDC, from: FROM, to: TO, currencyCode: 'USD',
+    })).rejects.toThrow(ValidationError)
   })
 })

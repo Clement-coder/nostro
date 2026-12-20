@@ -162,16 +162,24 @@ export class StreamWatcher {
   private handleLine(line: string): void {
     if (line.startsWith('retry:')) {
       const ms = parseInt(line.slice('retry:'.length).trim(), 10)
-      if (!Number.isNaN(ms) && ms > 0) this.reconnectMs = ms
+      // Horizon can send tiny retry hints (e.g. 10ms); keep a sane floor.
+      if (!Number.isNaN(ms) && ms > 0) this.reconnectMs = Math.max(ms, 1000)
+      return
+    }
+    if (line.startsWith('event:')) {
+      // Horizon sends `event: close` / data "byebye" on normal stream end; not new activity.
+      this._lastEvent = line.slice('event:'.length).trim()
       return
     }
     if (line.startsWith('data:')) {
       const data = line.slice('data:'.length).trim()
-      // Horizon sends `data: "hello"` as the open event; ignore that.
-      // Any other data record means a new ledger closed.
-      if (data !== '"hello"' && data !== '') {
+      // Ignore hello/close control payloads; only JSON object payloads signal new ledger/effect activity.
+      const isControl = data === '"hello"' || data === '"byebye"' || data === '' || this._lastEvent === 'close'
+      if (!isControl && data.startsWith('{')) {
         this.scheduleWake()
       }
     }
   }
+
+  private _lastEvent = ''
 }

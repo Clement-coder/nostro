@@ -1,3 +1,4 @@
+import { rematch } from '@nostro-labs/nostro'
 import { readFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { resolve } from 'node:path'
@@ -7,10 +8,10 @@ import type { KeyGrant, RoundSummary, Scope } from '@nostro-labs/server'
 import { SCOPES, apiKeys, createServer, firstOf, storedKeys } from '@nostro-labs/server'
 import type { StoredKeys } from '@nostro-labs/server'
 import type { Args, Network } from '../args.js'
-import { CliError, NETWORK, RATE_LIMIT, UsageError, database, flag, integer, positionals, rateLimit, string } from '../args.js'
+import { CliError, NETWORK, RATE_LIMIT, RPC, UsageError, database, flag, integer, positionals, rateLimit, string } from '../args.js'
 import { numberSetting, stringSetting } from '../config.js'
 import type { Command } from '../command.js'
-import { NETWORK_HELP, RATE_LIMIT_HELP, horizonClient, movementSources } from '../command.js'
+import { NETWORK_HELP, RATE_LIMIT_HELP, RPC_HELP, horizonClient, movementSources } from '../command.js'
 import type { Io } from '../io.js'
 import { clean, write } from '../io.js'
 import { Limiter, startLoop } from '../serve-loops.js'
@@ -144,6 +145,7 @@ Options:
   --webhook-url <url> Deliver events here (env NOSTRO_WEBHOOK_URL); the secret comes only from
                       NOSTRO_WEBHOOK_SECRET
 ${NETWORK_HELP}
+${RPC_HELP}
 ${RATE_LIMIT_HELP}
   --db <path|url>     SQLite file, or a postgres:// URL (env NOSTRO_DB; default ./nostro.db)
   --tenant <id>       The tenant the watched accounts belong to (env NOSTRO_TENANT; default "default")
@@ -158,6 +160,7 @@ SSE accelerator (--sse):
     tenant: { type: 'string' },
     help: { type: 'boolean', short: 'h' },
     ...NETWORK,
+    ...RPC,
     ...RATE_LIMIT,
     port: { type: 'string' },
     host: { type: 'string' },
@@ -233,7 +236,7 @@ SSE accelerator (--sse):
         await write(io.stdout, 'No accounts to watch and no webhook: serving the API only.\n')
         await stopped(io.signal)
       } else {
-        await runTenants({ store, plans, interval, deliveryInterval, concurrency, shutdownTimeout, useSse, rate, roundManager, io })
+        await runTenants({ store, plans, interval, deliveryInterval, concurrency, shutdownTimeout, useSse, rate, roundManager, io, args })
       }
       await app.close()
       await write(io.stdout, 'Stopped.\n')
@@ -257,6 +260,7 @@ interface RunOptions {
   readonly rate: HorizonRateLimit | undefined
   readonly roundManager: RoundManager
   readonly io: Io
+  readonly args: Args
 }
 
 /** One log line, with the tenant it is about, so an operator can tell which one a line is about. */
@@ -277,7 +281,7 @@ async function runTenants(o: RunOptions): Promise<void> {
   const sourcesFor = (net: Network) => {
     let sources = sourcesByHorizon.get(net.horizon)
     if (sources === undefined) {
-      sources = movementSources(horizonClient(net, io, o.rate), net)
+      sources = movementSources(horizonClient(net, io, o.rate), net, o.args, io)
       sourcesByHorizon.set(net.horizon, sources)
     }
     return sources
@@ -394,6 +398,8 @@ async function syncRound(
   const streams = accounts.length === 0 ? [] : await syncAll({ store, tenantId: id, accounts, sources: [...sources] })
   if (streams.length > 0) await recordSync(store, id, net, streams)
   const totals = await reconcileAll(store, id, 100)
+  const retried = await rematch({ store, tenantId: id, limit: 100 })
+  if (retried.allocated + retried.partial) await line(io.stdout, id, 'Rematched ' + (retried.allocated + retried.partial) + ' movement(s).')
   const inserted = streams.reduce((n, s) => n + s.inserted, 0)
   if (inserted > 0 || totals.decided > 0) {
     await line(io.stdout, id, `synced ${inserted} new movement(s), decided ${totals.decided}.`)

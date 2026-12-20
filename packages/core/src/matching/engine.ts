@@ -33,13 +33,23 @@ export interface DecideOptions {
   readonly margin?: number
 }
 
+export interface AllocationDecision {
+  readonly expectationId: string
+  readonly amount: Money
+}
+
 export type Decision =
   | {
       readonly outcome: 'allocate'
+      /** Allocations to apply, in order. */
+      readonly allocations: readonly AllocationDecision[]
+      /** Back-compat: first allocation's expectation. */
       readonly expectationId: string
+      /** Back-compat: first allocation's amount. */
       readonly amount: Money
       /** What the movement paid beyond what was owed; `null` if nothing. */
       readonly residual: Money | null
+      readonly identifier: boolean
       readonly strategy: string
       readonly score: number
       readonly evidence: Json
@@ -224,9 +234,11 @@ export function decide(
   const residual = movement.amount.subtract(amount)
   return {
     outcome: 'allocate',
+    allocations: [{ expectationId: expectation.id, amount }],
     expectationId: expectation.id,
     amount,
     residual: residual.isZero() ? null : residual,
+    identifier: top.signals.some(signal => signal.family === 'identifier'),
     strategy: strongest!.strategy,
     score: round(top.score),
     evidence,
