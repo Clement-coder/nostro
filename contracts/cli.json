@@ -1298,6 +1298,9 @@
         "config": {
           "type": "string"
         },
+        "consolidated": {
+          "type": "boolean"
+        },
         "csv": {
           "type": "boolean"
         },
@@ -1336,10 +1339,10 @@
           "type": "string"
         }
       },
-      "summary": "Trial balance, account ledger, balance sheet, income statement, aging, and gains",
+      "summary": "Trial balance, account ledger, balance sheet, income statement, aging, intercompany, changes, and gains",
       "supportsJson": true,
       "supportsJsonl": false,
-      "usage": "<trial-balance|ledger|balance-sheet|income|aging|changes|gains> [options]"
+      "usage": "<trial-balance|ledger|balance-sheet|income|aging|intercompany|changes|gains> [options]"
     },
     {
       "name": "resolve",

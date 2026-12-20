@@ -857,6 +857,10 @@ class Client:
         """GET /v1/reports/trial-balance."""
         return self._request("GET", "/v1/reports/trial-balance", params={"asOf": asOf, "entityId": entityId})
 
+    def intercompany_report(self, *, asOf: str | None = None) -> dict[str, Any]:
+        """GET /v1/reports/intercompany -- who owes whom inside the group, and the eliminations."""
+        return self._request("GET", "/v1/reports/intercompany", params={"asOf": asOf})
+
     def account_ledger(
         self,
         *,

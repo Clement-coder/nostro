@@ -58,6 +58,7 @@ export const ROUTE_SCOPES: Readonly<Record<string, Scope>> = {
   'GET /v1/reports/trial-balance': 'read',
   'GET /v1/reports/ledger': 'read',
   'GET /v1/reports/balance-sheet': 'read',
+  'GET /v1/reports/intercompany': 'read',
   'GET /v1/reports/income': 'read',
   'GET /v1/reports/aging': 'read',
   'GET /v1/reports/changes': 'read',
