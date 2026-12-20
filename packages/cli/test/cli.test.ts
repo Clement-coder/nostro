@@ -467,6 +467,38 @@ describe('nostro sync', () => {
   })
 })
 
+it('reverses a live allocation once and leaves its payment for review', async () => {
+  const cwd = await migrated()
+  await nostro(cwd, ['sync', '--account', A], { fetch: paid().fetch })
+  await expect1042(cwd)
+  await nostro(cwd, ['reconcile'])
+  const store = new SqliteStore({ filename: join(cwd, 'nostro.db') })
+  const [allocation] = await store.listAllocations({ tenantId: 'default' })
+  await store.close()
+  const args = ['reverse', allocation!.id, '--reason', 'wrong invoice', '--json']
+  const result = await nostro(cwd, args)
+  expect(result.code, result.stderr).toBe(0)
+  expect(JSON.parse(result.stdout)).toMatchObject({ id: allocation!.id, reversalReason: 'wrong invoice' })
+  expect((await nostro(cwd, args)).code).not.toBe(0)
+  expect((await nostro(cwd, ['exceptions'])).stdout).toContain('PARTIAL_UNRESOLVED')
+})
+
+it('starts at the current tail and rematches older payments only with --all', async () => {
+  const cwd = await migrated()
+  await nostro(cwd, ['sync', '--account', A], { fetch: paid().fetch })
+  await nostro(cwd, ['reconcile'])
+  await expect1042(cwd)
+  const retry = async (...extra: string[]) => {
+    const result = await nostro(cwd, ['reconcile', '--rematch', '--json', ...extra])
+    expect(result.code, result.stderr).toBe(0)
+    return JSON.parse(result.stdout).rematched.allocated
+  }
+  expect(await retry()).toBe(0)
+  expect(await retry('--all')).toBe(1)
+  expect(await retry('--all')).toBe(0)
+  expect((await nostro(cwd, ['reconcile', '--all'])).code).not.toBe(0)
+})
+
 describe('nostro reconcile', () => {
   it('decides every pending movement and posts each to the journal; a rerun has nothing to do', async () => {
     const cwd = await migrated()

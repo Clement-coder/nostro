@@ -669,6 +669,50 @@
       "usage": "<file|-> [options]"
     },
     {
+      "name": "import-history",
+      "options": {
+        "account": {
+          "multiple": true,
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "horizon": {
+          "type": "string"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "network": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Import pre-Horizon token transfers from a Hubble JSON Lines export",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "--account <G...> --file <export.jsonl> [options]"
+    },
+    {
       "name": "journal",
       "options": {
         "api": {
@@ -1024,6 +1068,9 @@
     {
       "name": "reconcile",
       "options": {
+        "all": {
+          "type": "boolean"
+        },
         "api": {
           "type": "string"
         },
@@ -1045,6 +1092,9 @@
         },
         "profile": {
           "type": "string"
+        },
+        "rematch": {
+          "type": "boolean"
         },
         "tenant": {
           "type": "string"
@@ -1217,6 +1267,40 @@
       "usage": "<exception-id> (--apply <reference[=amount]>... | --ignore | --close) --note <why> [options] | --file <decisions.csv> [--mode atomic|row] [options]"
     },
     {
+      "name": "reverse",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Reverse an allocation and return the payment to review",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<allocation-id> --reason <why> [options]"
+    },
+    {
       "name": "review",
       "options": {
         "api": {
@@ -1280,7 +1364,13 @@
         "direction": {
           "type": "string"
         },
+        "due-after-days": {
+          "type": "string"
+        },
         "end-at": {
+          "type": "string"
+        },
+        "expires-after-days": {
           "type": "string"
         },
         "help": {
@@ -1289,6 +1379,12 @@
         },
         "json": {
           "type": "boolean"
+        },
+        "memo": {
+          "type": "string"
+        },
+        "payers": {
+          "type": "string"
         },
         "profile": {
           "type": "string"

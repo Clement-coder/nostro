@@ -212,6 +212,8 @@ export function toRewind(r: RewindRow): Rewind {
 }
 
 export interface ExpectationRow {
+  schedule_id: string | null
+  schedule_period: string | null
   id: string
   tenant_id: string
   seq: string
@@ -237,6 +239,8 @@ export interface ExpectationRow {
 }
 
 export interface AllocationRow {
+  reversed_at: Date | null
+  reversal_reason: string | null
   id: string
   tenant_id: string
   movement_id: string
@@ -344,6 +348,8 @@ export function toExpectation(r: ExpectationRow): Expectation {
     expiresAt: r.expires_at,
     status: r.status,
     cancelReason: r.cancel_reason,
+    scheduleId: r.schedule_id as string | null,
+    schedulePeriod: r.schedule_period as string | null,
     metadata: Object.freeze({ ...r.metadata }),
     fingerprintSuffix: r.fingerprint_suffix === null ? null : BigInt(r.fingerprint_suffix),
     createdAt: r.created_at,
@@ -352,6 +358,9 @@ export function toExpectation(r: ExpectationRow): Expectation {
 }
 
 export interface ScheduleRow {
+  due_after_days: number
+  expires_after_days: number | null
+  generated_through: Date | null
   id: string
   tenant_id: string
   reference_pattern: string
@@ -376,6 +385,9 @@ export function toSchedule(r: ScheduleRow): Schedule {
   return Object.freeze({
     id: r.id,
     tenantId: r.tenant_id,
+    dueAfterDays: r.due_after_days as number,
+    expiresAfterDays: r.expires_after_days as number | null,
+    generatedThrough: r.generated_through,
     referencePattern: r.reference_pattern,
     account: r.account,
     direction: r.direction,
@@ -398,6 +410,7 @@ export function toAllocation(r: AllocationRow): Allocation {
     movementId: r.movement_id,
     expectationId: r.expectation_id,
     amount: money(r.amount, r.asset, r.decimals),
+    ...(r.reversed_at == null ? {} : { reversedAt: r.reversed_at, reversalReason: r.reversal_reason as string }),
     strategy: r.strategy,
     score: r.score,
     decision: r.decision ?? null,

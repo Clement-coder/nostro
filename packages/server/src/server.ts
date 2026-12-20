@@ -23,7 +23,7 @@ import {
   ValidationError,
   accountLedger,
   DEFAULT_STRATEGIES,
-  allocationJson,
+  allocationJson, reverseAllocation,
   balanceSheet,
   consumerStatusJson,
   decideException,
@@ -191,7 +191,7 @@ function uint64(field: string, value: string): bigint {
   return n
 }
 
-interface ScheduleBody { referencePattern:string; account:string; amount:string; asset?:string; direction?:'credit'|'debit'; memo?:{type:'text'|'id'|'hash'|'return'; value:string}; payers?:string[]; cadence:{kind:'daily'}|{kind:'weekly';day:number}|{kind:'monthly';day:number}; startAt:string; endAt?:string }
+interface ScheduleBody { dueAfterDays?: number; expiresAfterDays?: number; referencePattern:string; account:string; amount:string; asset?:string; direction?:'credit'|'debit'; memo?:{type:'text'|'id'|'hash'|'return'; value:string}; payers?:string[]; cadence:{kind:'daily'}|{kind:'weekly';day:number}|{kind:'monthly';day:number}; startAt:string; endAt?:string }
 function toNewSchedule(tenantId: string, b: ScheduleBody): NewSchedule {
   let asset: AssetId
   try { asset = b.asset === undefined || b.asset === 'native' ? NATIVE : parseAsset(b.asset) } catch (err) {
@@ -215,7 +215,7 @@ function toNewSchedule(tenantId: string, b: ScheduleBody): NewSchedule {
     }
   }
   const cadence = b.cadence.kind === 'daily' ? { type: 'daily' as const } : b.cadence.kind === 'weekly' ? { type: 'weekly' as const, dayOfWeek: b.cadence.day } : { type: 'monthly' as const, dayOfMonth: b.cadence.day }
-  return { tenantId, referencePattern:b.referencePattern, account:b.account, direction:b.direction ?? 'credit', amount, ...(memo ? { memo } : {}), payers:b.payers ?? [], cadence, startAt:new Date(b.startAt), ...(b.endAt ? { endAt:new Date(b.endAt) } : {}) }
+  return { tenantId, referencePattern:b.referencePattern, dueAfterDays:b.dueAfterDays ?? 0, expiresAfterDays:b.expiresAfterDays ?? null, account:b.account, direction:b.direction ?? 'credit', amount, ...(memo ? { memo } : {}), payers:b.payers ?? [], cadence, startAt:new Date(b.startAt), ...(b.endAt ? { endAt:new Date(b.endAt) } : {}) }
 }
 
 function toNewExpectation(tenantId: string, b: ExpectationBody): NewExpectation {
@@ -622,6 +622,21 @@ export function createServer(options: ServerOptions): FastifyInstance {
           }
           const hasIssue = results.some((result) => result.status !== 'created' && result.status !== 'unchanged')
           return reply.code(hasIssue ? 207 : 200).send({ data: results })
+        },
+      )
+
+      v1.post<{ Params: { id: string }; Body: { reason: string } }>(
+        '/allocations/:id/reverse',
+        { schema: { params: idParams, body: cancelExpectationBody }, preValidation: async request => onlyStrings(request.body, '') },
+        async ({ tenantId, params, body }) => {
+          try {
+            return allocationJson(await reverseAllocation({ store, tenantId, allocationId: params.id, reason: body.reason }))
+          } catch (err) {
+            if (err instanceof NotFoundError) throw new HttpProblem(404, 'not_found', 'Allocation not found.')
+            if (err instanceof ValidationError) throw invalid(err.message)
+            if (err instanceof ConstraintError) throw new HttpProblem(409, 'expectation_conflict', err.message)
+            throw err
+          }
         },
       )
 

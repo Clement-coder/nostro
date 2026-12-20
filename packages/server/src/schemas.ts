@@ -331,11 +331,11 @@ const str = { type: 'string' }
 const int = { type: 'integer' }
 const time = { type: 'string', format: 'date-time' }
 const amount = { type: 'string', pattern: AMOUNT }
-const record = (properties: Record<string, object>) => ({
+const record = (properties: Record<string, object>, optional: Record<string, object> = {}) => ({
   type: 'object',
   additionalProperties: false,
   required: Object.keys(properties),
-  properties,
+  properties: { ...properties, ...optional },
 })
 
 const PROBLEM_CODES: readonly ProblemCode[] = [
@@ -439,6 +439,11 @@ export const components = {
     metadata: { type: 'object', additionalProperties: str },
     createdAt: time,
     updatedAt: time,
+  }, { scheduleId: str, schedulePeriod: nullable(str) }),
+  ReversedAllocation: record({
+    id: str, movementId: str, expectationId: str, amount, asset: str, strategy: str,
+    score: nullable({ type: 'number' }), decision: nullable({}), createdAt: time,
+    reversedAt: time, reversalReason: str,
   }),
   Allocation: record({
     id: str,
@@ -533,6 +538,10 @@ export const components = {
       allocation: { type: 'null' },
     }),
   }),
+  AllocationReversedEvent: record({
+    id: str, seq: int, type: { const: 'allocation.reversed' }, subjectId: str, createdAt: time,
+    data: record({ allocation: ref('ReversedAllocation'), expectation: ref('Expectation'), movement: ref('Movement') }),
+  }),
   ExpectationAmendedEvent: record({
     id: str,
     seq: int,
@@ -612,6 +621,7 @@ export const components = {
       ref('ExpectationPartiallyPaidEvent'),
       ref('ExpectationSettledEvent'),
       ref('ExpectationCancelledEvent'),
+      ref('AllocationReversedEvent'),
       ref('ExpectationAmendedEvent'),
       ref('ExceptionOpenedEvent'),
       ref('ExceptionResolvedEvent'),
@@ -627,6 +637,7 @@ export const components = {
         'expectation.partially_paid': '#/components/schemas/ExpectationPartiallyPaidEvent',
         'expectation.settled': '#/components/schemas/ExpectationSettledEvent',
         'expectation.cancelled': '#/components/schemas/ExpectationCancelledEvent',
+        'allocation.reversed': '#/components/schemas/AllocationReversedEvent',
         'expectation.amended': '#/components/schemas/ExpectationAmendedEvent',
         'exception.opened': '#/components/schemas/ExceptionOpenedEvent',
         'exception.resolved': '#/components/schemas/ExceptionResolvedEvent',
@@ -795,6 +806,8 @@ export const scheduleBody = {
   additionalProperties: false,
   required: ['referencePattern','account','amount','cadence','startAt'],
   properties: {
+    dueAfterDays: { type: 'integer', minimum: 0, maximum: 3650000 },
+    expiresAfterDays: { type: 'integer', minimum: 0, maximum: 3650000 },
     referencePattern: { type: 'string', minLength: 1 },
     account: { type: 'string', minLength: 1 },
     amount: { type: 'string', pattern: '^[0-9]+(\\.[0-9]+)?$' },
@@ -806,7 +819,7 @@ export const scheduleBody = {
       oneOf: [
         { type: 'object', additionalProperties: false, required: ['kind'], properties: { kind: { const: 'daily' } } },
         { type: 'object', additionalProperties: false, required: ['kind','day'], properties: { kind: { const: 'weekly' }, day: { type: 'integer', minimum: 0, maximum: 6 } } },
-        { type: 'object', additionalProperties: false, required: ['kind','day'], properties: { kind: { const: 'monthly' }, day: { type: 'integer', minimum: 1, maximum: 28 } } },
+        { type: 'object', additionalProperties: false, required: ['kind','day'], properties: { kind: { const: 'monthly' }, day: { type: 'integer', minimum: 1, maximum: 31 } } },
       ],
     },
     startAt: { type: 'string', format: 'date-time' },

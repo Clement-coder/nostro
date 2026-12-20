@@ -21,6 +21,7 @@ import { events } from './commands/events.js'
 import { exceptions } from './commands/exceptions.js'
 import { expect } from './commands/expect.js'
 import { expectations } from './commands/expectations.js'
+import { reverse } from './commands/reverse.js'
 import { cancel } from './commands/cancel.js'
 import { amend } from './commands/amend.js'
 import { exportJournal } from './commands/export.js'
@@ -57,6 +58,7 @@ export const COMMANDS: readonly Command[] = [
   importCommand,
   importHistoryCommand,
   cancel,
+  reverse,
   amend,
   reconcile,
   replay,
