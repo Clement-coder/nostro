@@ -63,6 +63,8 @@ import {
   listEventsOfTypes,
   parseEventTypes,
   incomeStatement,
+  intercompanyReport,
+  intercompanyReportJson,
   journalBeancountRows,
   journalCsvRows,
   journalEntryJson,
