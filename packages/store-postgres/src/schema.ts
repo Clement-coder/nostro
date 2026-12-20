@@ -950,6 +950,50 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
     ALTER TABLE ${s}.events DROP CONSTRAINT IF EXISTS events_type_check;
     ALTER TABLE ${s}.events ADD CONSTRAINT events_type_check CHECK (type IN (${EVENT_TYPES}));
   `,
+  // Query indexes for movements (asset, seq) and expectations (due_at), plus append-only api_writes audit table.
+  (s) => `
+    CREATE INDEX movements_tenant_asset_seq ON ${s}.movements (tenant_id, asset, seq);
+    CREATE INDEX expectations_tenant_due_at ON ${s}.expectations (tenant_id, due_at);
+
+    CREATE TABLE ${s}.api_writes (
+      seq          bigserial PRIMARY KEY,
+      request_id   text NOT NULL,
+      phase        text NOT NULL CHECK (phase IN ('started', 'finished')),
+      tenant_id    text NOT NULL,
+      occurred_at  timestamptz NOT NULL,
+      key_id       text NOT NULL,
+      key_label    text,
+      method       text NOT NULL CHECK (method IN ('POST', 'DELETE')),
+      operation_id text NOT NULL,
+      subject_id   text,
+      body_sha256  text,
+      status_code  integer,
+      problem_code text
+    );
+    CREATE INDEX api_writes_tenant_seq ON ${s}.api_writes (tenant_id, seq);
+    CREATE INDEX api_writes_tenant_request ON ${s}.api_writes (tenant_id, request_id);
+    CREATE INDEX api_writes_tenant_key ON ${s}.api_writes (tenant_id, key_id, seq);
+    CREATE INDEX api_writes_tenant_subject ON ${s}.api_writes (tenant_id, subject_id, seq);
+    CREATE INDEX api_writes_tenant_operation ON ${s}.api_writes (tenant_id, operation_id, seq);
+
+    CREATE OR REPLACE FUNCTION ${s}.api_writes_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'DELETE' AND TG_LEVEL = 'ROW'
+         AND NULLIF(current_setting('nostro.tenant_removal', true), '') = OLD.tenant_id THEN
+        RETURN OLD;
+      END IF;
+      RAISE EXCEPTION 'api_writes is append-only' USING ERRCODE = 'check_violation';
+    END $$;
+    CREATE TRIGGER api_writes_no_update BEFORE UPDATE ON ${s}.api_writes
+      FOR EACH ROW EXECUTE FUNCTION ${s}.api_writes_append_only();
+    CREATE TRIGGER api_writes_no_delete BEFORE DELETE ON ${s}.api_writes
+      FOR EACH ROW EXECUTE FUNCTION ${s}.api_writes_append_only();
+  `,
+  // A period close records the blockers it accepted and why (issue #220).
+  (s) => `
+    ALTER TABLE ${s}.journal_period_actions ADD COLUMN IF NOT EXISTS accepted_open text,
+      ADD COLUMN IF NOT EXISTS blocker_counts jsonb;
+  `,
 ]
 
 export const SCHEMA_LISTS = {

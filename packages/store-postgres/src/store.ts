@@ -25,7 +25,11 @@ import type {
   AccountOpening,
   AccountOpeningQuery,
   ApiKeyRow,
+  ApiWriteAuditEntry,
+  ApiWriteQuery,
+  ApiWriteRow,
   NewApiKeyRow,
+  NewApiWriteRow,
   SyncStateRow,
   WatchedAccountRow,
   Allocation,
@@ -330,6 +334,7 @@ class PgReader implements StoreReader {
 
   async listMovements(q: MovementQuery): Promise<Movement[]> {
     if (q.ids?.length === 0) return []
+    const desc = q.order === 'desc'
     const w = new Where()
       .add((p) => `tenant_id = ${p}`, q.tenantId)
       .add((p) => `id = ANY(${p}::text[])`, q.ids === undefined ? undefined : [...q.ids])
@@ -339,12 +344,15 @@ class PgReader implements StoreReader {
       .add((p) => `tx_hash = ${p}`, q.txHash)
       .add((p) => `counterparty = ${p}`, q.counterparty)
       .add((p) => `kind = ${p}`, q.kind)
+      .add((p) => `asset = ${p}`, q.asset)
+      .add((p) => `direction = ${p}`, q.direction)
       .add((p) => `ledger >= ${p}`, q.fromLedger)
       .add((p) => `ledger < ${p}`, q.toLedger)
       .add((p) => `occurred_at >= ${p}`, q.occurredFrom)
       .add((p) => `occurred_at < ${p}`, q.occurredBefore)
-      .add((p) => `seq > ${p}`, q.afterSeq)
-    const sql = `SELECT * FROM ${this.s}.movements${w} ORDER BY seq${w.limit(q.limit)}`
+      .add((p) => (desc ? `seq < ${p}` : `seq > ${p}`), q.afterSeq)
+    addPgAmountFilters(w, q)
+    const sql = `SELECT * FROM ${this.s}.movements${w} ORDER BY seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`
     return (await this.run<MovementRow>(sql, w.params)).map(toMovement)
   }
 
@@ -378,17 +386,23 @@ class PgReader implements StoreReader {
 
   async listExpectations(q: ExpectationQuery): Promise<Expectation[]> {
     if (q.ids?.length === 0) return []
+    const desc = q.order === 'desc'
     const w = new Where()
       .add((p) => `tenant_id = ${p}`, q.tenantId)
       .add((p) => `id = ANY(${p}::text[])`, q.ids === undefined ? undefined : [...q.ids])
       .add((p) => `account = ${p}`, q.account)
       .add((p) => `asset = ${p}`, q.asset)
       .add((p) => `direction = ${p}`, q.direction)
+      .add((p) => `due_at >= ${p}`, q.dueFrom)
+      .add((p) => `due_at < ${p}`, q.dueTo)
+      .add((p) => `status IN ('open', 'partially_paid') AND due_at IS NOT NULL AND due_at < ${p}`, q.overdueBefore)
+      .add((p) => `starts_with(reference, ${p})`, q.referencePrefix)
       .add((p) => `status = ANY(${p})`, q.status === undefined ? undefined : [...q.status])
       .add((p) => `expires_at <= ${p}`, q.expiresBefore)
       .add((p) => `muxed_id = ${p}`, q.muxedId === undefined ? undefined : q.muxedId.toString())
-      .add((p) => `seq > ${p}`, q.afterSeq)
-    const sql = `SELECT * FROM ${this.s}.expectations${w} ORDER BY seq${w.limit(q.limit)}`
+      .add((p) => (desc ? `seq < ${p}` : `seq > ${p}`), q.afterSeq)
+    addPgAmountFilters(w, q)
+    const sql = `SELECT * FROM ${this.s}.expectations${w} ORDER BY seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`
     return (await this.run<ExpectationRow>(sql, w.params)).map(toExpectation)
   }
 
@@ -462,6 +476,7 @@ class PgReader implements StoreReader {
 
   async listExceptions(q: ExceptionQuery): Promise<ExceptionRecord[]> {
     if (q.ids?.length === 0 || q.movementIds?.length === 0 || q.expectationIds?.length === 0) return []
+    const desc = q.order === 'desc'
     const w = new Where()
       .add((p) => `tenant_id = ${p}`, q.tenantId)
       .add((p) => `id = ANY(${p}::text[])`, q.ids === undefined ? undefined : [...q.ids])
@@ -471,8 +486,8 @@ class PgReader implements StoreReader {
       .add((p) => `movement_id = ANY(${p}::text[])`, q.movementIds === undefined ? undefined : [...q.movementIds])
       .add((p) => `expectation_id = ${p}`, q.expectationId)
       .add((p) => `expectation_id = ANY(${p}::text[])`, q.expectationIds === undefined ? undefined : [...q.expectationIds])
-      .add((p) => `seq > ${p}`, q.afterSeq)
-    const sql = `SELECT * FROM ${this.s}.exceptions${w} ORDER BY seq${w.limit(q.limit)}`
+      .add((p) => (desc ? `seq < ${p}` : `seq > ${p}`), q.afterSeq)
+    const sql = `SELECT * FROM ${this.s}.exceptions${w} ORDER BY seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`
     return (await this.run<ExceptionRow>(sql, w.params)).map(toException)
   }
 
@@ -561,11 +576,12 @@ class PgReader implements StoreReader {
 
   async listJournalEntries(q: JournalQuery): Promise<JournalEntry[]> {
     if (q.movementIds?.length === 0) return []
+    const desc = q.order === 'desc'
     const w = new Where()
       .add((p) => `tenant_id = ${p}`, q.tenantId)
       .add((p) => `movement_id = ${p}`, q.movementId)
       .add((p) => `movement_id = ANY(${p}::text[])`, q.movementIds === undefined ? undefined : [...q.movementIds])
-      .add((p) => `seq > ${p}`, q.afterSeq)
+      .add((p) => (desc ? `seq < ${p}` : `seq > ${p}`), q.afterSeq)
       .add((p) => `effective_at >= ${p}`, q.effectiveFrom)
       .add((p) => `effective_at < ${p}`, q.effectiveBefore)
       .add((p) => `posted_at < ${p}`, q.postedBefore)
@@ -578,7 +594,7 @@ class PgReader implements StoreReader {
         q.entityId,
       )
     const entries = await this.run<JournalEntryRow>(
-      `SELECT * FROM ${this.s}.journal_entries${w} ORDER BY seq${w.limit(q.limit)}`,
+      `SELECT * FROM ${this.s}.journal_entries${w} ORDER BY seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`,
       w.params,
     )
     if (entries.length === 0) return []
@@ -780,6 +796,84 @@ class PgReader implements StoreReader {
     sql += ' ORDER BY price_timestamp ASC'
     const rows = await this.run<MovementValuationRow>(sql, params)
     return rows.map(toValuation)
+  }
+
+  async listApiWrites(q: ApiWriteQuery): Promise<ApiWriteAuditEntry[]> {
+    const desc = q.order === 'desc'
+    const w = new Where()
+      .add((p) => `s.tenant_id = ${p}`, q.tenantId)
+      .add(() => `s.phase = 'started'`, true)
+      .add((p) => `s.key_id = ${p}`, q.keyId)
+      .add((p) => `COALESCE(f.subject_id, s.subject_id) = ${p}`, q.subjectId)
+      .add((p) => `s.operation_id = ${p}`, q.operationId)
+      .add((p) => `s.occurred_at >= ${p}`, q.from)
+      .add((p) => `s.occurred_at < ${p}`, q.to)
+      .add((p) => (desc ? `s.seq < ${p}` : `s.seq > ${p}`), q.afterSeq)
+    const rows = await this.run<{
+      seq: string | number
+      request_id: string
+      tenant_id: string
+      started_at: Date
+      finished_at: Date | null
+      key_id: string
+      key_label: string | null
+      method: 'POST' | 'DELETE'
+      operation_id: string
+      subject_id: string | null
+      body_sha256: string | null
+      status_code: number | null
+      problem_code: string | null
+    }>(
+      `SELECT s.seq AS seq, s.request_id AS request_id, s.tenant_id AS tenant_id,
+              s.occurred_at AS started_at, f.occurred_at AS finished_at,
+              s.key_id AS key_id, s.key_label AS key_label, s.method AS method,
+              s.operation_id AS operation_id, COALESCE(f.subject_id, s.subject_id) AS subject_id,
+              s.body_sha256 AS body_sha256, f.status_code AS status_code, f.problem_code AS problem_code
+         FROM ${this.s}.api_writes s
+         LEFT JOIN ${this.s}.api_writes f
+           ON f.tenant_id = s.tenant_id AND f.request_id = s.request_id AND f.phase = 'finished'
+        ${w}
+        ORDER BY s.seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`,
+      w.params,
+    )
+    return rows.map((row) =>
+      Object.freeze({
+        seq: Number(row.seq),
+        requestId: row.request_id,
+        tenantId: row.tenant_id,
+        startedAt: row.started_at,
+        finishedAt: row.finished_at,
+        keyId: row.key_id,
+        keyLabel: row.key_label,
+        method: row.method,
+        operationId: row.operation_id,
+        subjectId: row.subject_id,
+        bodySha256: row.body_sha256,
+        statusCode: row.status_code,
+        problemCode: row.problem_code,
+      }),
+    )
+  }
+}
+
+function addPgAmountFilters(
+  w: Where,
+  q: { readonly amount?: Money; readonly minAmount?: Money; readonly maxAmount?: Money },
+): void {
+  if (q.amount !== undefined) {
+    w.add((p) => `asset = ${p}`, q.amount.asset)
+    w.add((p) => `decimals = ${p}`, q.amount.decimals)
+    w.add((p) => `amount = ${p}::numeric`, q.amount.raw.toString())
+  }
+  if (q.minAmount !== undefined) {
+    w.add((p) => `asset = ${p}`, q.minAmount.asset)
+    w.add((p) => `decimals = ${p}`, q.minAmount.decimals)
+    w.add((p) => `amount >= ${p}::numeric`, q.minAmount.raw.toString())
+  }
+  if (q.maxAmount !== undefined) {
+    w.add((p) => `asset = ${p}`, q.maxAmount.asset)
+    w.add((p) => `decimals = ${p}`, q.maxAmount.decimals)
+    w.add((p) => `amount <= ${p}::numeric`, q.maxAmount.raw.toString())
   }
 }
 
@@ -1083,6 +1177,35 @@ class PgTx extends PgReader implements StoreTx {
       for (const { id, at } of uses) {
         await run(`UPDATE ${this.s}.api_keys SET last_used_at = GREATEST(COALESCE(last_used_at, 'epoch'), $2) WHERE id = $1`, [id, at])
       }
+    })
+  }
+
+  async insertApiWrite(input: NewApiWriteRow): Promise<ApiWriteRow> {
+    const [row] = await this.run<{ seq: string | number }>(
+      `INSERT INTO ${this.s}.api_writes (
+         request_id, phase, tenant_id, occurred_at, key_id, key_label,
+         method, operation_id, subject_id, body_sha256, status_code, problem_code
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       RETURNING seq`,
+      [
+        input.requestId,
+        input.phase,
+        input.tenantId,
+        input.occurredAt,
+        input.keyId,
+        input.keyLabel,
+        input.method,
+        input.operationId,
+        input.subjectId,
+        input.bodySha256,
+        input.statusCode,
+        input.problemCode,
+      ],
+    )
+    return Object.freeze({
+      ...input,
+      seq: Number(row!.seq),
+      occurredAt: new Date(input.occurredAt.getTime()),
     })
   }
 

@@ -3,7 +3,23 @@
  * server validates requests with. Served at `GET /v1/openapi.json`.
  */
 import { readFileSync } from 'node:fs'
-import { accountParams, batchResolveBody, components, createRoundBody, expectationBody, postJournalBody, query, ref, removeAccountQuery, replayBody, resolveBody } from './schemas.js'
+import {
+  accountParams,
+  batchResolveBody,
+  components,
+  createRoundBody,
+  entityAccountBody,
+  entityBody,
+  expectationBody,
+  exportBody,
+  operatorKeyBody,
+  postJournalBody,
+  query,
+  ref,
+  removeAccountQuery,
+  replayBody,
+  resolveBody,
+} from './schemas.js'
 import { ROUTE_SCOPES } from './scopes.js'
 
 /** This package's version, which is the API's. */
@@ -678,6 +694,145 @@ export function buildOpenApi() {
             '422': problem('`from` is a cash account (`invalid_request`).'),
             ...errors,
           },
+        },
+      },
+      '/v1/entities': {
+        get: {
+          operationId: 'listEntities',
+          summary: 'List entities for the caller tenant',
+          responses: { '200': ok('EntityList'), ...errors },
+        },
+        post: {
+          operationId: 'createEntity',
+          summary: 'Create an entity',
+          requestBody: { required: true, content: { 'application/json': { schema: entityBody } } },
+          responses: {
+            '201': {
+              description: 'Created',
+              headers: { location: { schema: { type: 'string' } } },
+              content: { 'application/json': { schema: ref('Entity') } },
+            },
+            '409': problem('An entity with this id already exists (`entity_exists`).'),
+            ...errors,
+          },
+        },
+      },
+      '/v1/entities/{id}/accounts': {
+        get: {
+          operationId: 'listEntityAccounts',
+          summary: 'List accounts assigned to an entity',
+          parameters: [idParam('entity')],
+          responses: { '200': ok('AccountEntityList'), '404': problem('Unknown entity (`not_found`).'), ...errors },
+        },
+        post: {
+          operationId: 'assignEntityAccount',
+          summary: 'Assign a wallet account to an entity',
+          parameters: [idParam('entity')],
+          requestBody: { required: true, content: { 'application/json': { schema: entityAccountBody } } },
+          responses: {
+            '201': {
+              description: 'Assigned',
+              headers: { location: { schema: { type: 'string' } } },
+              content: { 'application/json': { schema: ref('AccountEntity') } },
+            },
+            '404': problem('Unknown entity (`not_found`).'),
+            '409': problem('Account is already assigned to an entity (`account_assigned`).'),
+            ...errors,
+          },
+        },
+      },
+      '/v1/openings': {
+        get: {
+          operationId: 'listOpenings',
+          summary: 'List account openings for the caller tenant',
+          parameters: parameters(query.openings),
+          responses: { '200': ok('AccountOpeningList'), ...errors },
+        },
+      },
+      '/v1/operator/keys': {
+        get: {
+          operationId: 'listOperatorKeys',
+          summary: 'List stored API keys across tenants or for one tenant',
+          parameters: parameters(query.operatorKeys),
+          responses: { '200': ok('ApiKeyList'), ...errors },
+        },
+        post: {
+          operationId: 'createOperatorKey',
+          summary: 'Create a stored API key for a tenant',
+          requestBody: { required: true, content: { 'application/json': { schema: operatorKeyBody } } },
+          responses: {
+            '201': {
+              description: 'Created; plain key returned once with Cache-Control: no-store',
+              headers: {
+                location: { schema: { type: 'string' } },
+                'cache-control': { schema: { type: 'string' } },
+              },
+              content: { 'application/json': { schema: ref('ApiKeyCreated') } },
+            },
+            '422': problem('Invalid key input or disallowed scope (`invalid_key`).'),
+            ...errors,
+          },
+        },
+      },
+      '/v1/operator/keys/{id}': {
+        delete: {
+          operationId: 'revokeOperatorKey',
+          summary: 'Revoke a stored API key',
+          parameters: [idParam('API key')],
+          responses: { '200': ok('ApiKeySummary'), '404': problem('Unknown key (`not_found`).'), ...errors },
+        },
+      },
+      '/v1/exports/{format}': {
+        post: {
+          operationId: 'exportAccounting',
+          summary: 'Stream an accounting export (`quickbooks`, `xero`, `beancount`, `ofx`)',
+          parameters: [{ name: 'format', in: 'path', required: true, schema: { enum: ['quickbooks', 'xero', 'beancount', 'ofx'] } }],
+          requestBody: { required: false, content: { 'application/json': { schema: exportBody } } },
+          responses: {
+            '200': { description: 'Export stream', content: { 'text/plain': { schema: { type: 'string' } }, 'text/csv': { schema: { type: 'string' } }, 'application/x-ofx': { schema: { type: 'string' } } } },
+            '422': problem('Invalid export options or missing map entry (`invalid_export`).'),
+            ...errors,
+          },
+        },
+      },
+      '/v1/movements.csv': {
+        get: {
+          operationId: 'exportMovementsCsv',
+          summary: 'Stream movements as CSV',
+          parameters: parameters(query.movementsCsv),
+          responses: { '200': { description: 'CSV', content: { 'text/csv': { schema: { type: 'string' } } } }, ...errors },
+        },
+      },
+      '/v1/expectations.csv': {
+        get: {
+          operationId: 'exportExpectationsCsv',
+          summary: 'Stream expectations as CSV',
+          parameters: parameters(query.expectationsCsv),
+          responses: { '200': { description: 'CSV', content: { 'text/csv': { schema: { type: 'string' } } } }, ...errors },
+        },
+      },
+      '/v1/exceptions.csv': {
+        get: {
+          operationId: 'exportExceptionsCsv',
+          summary: 'Stream exceptions as CSV',
+          parameters: parameters(query.exceptionsCsv),
+          responses: { '200': { description: 'CSV', content: { 'text/csv': { schema: { type: 'string' } } } }, ...errors },
+        },
+      },
+      '/v1/allocations.csv': {
+        get: {
+          operationId: 'exportAllocationsCsv',
+          summary: 'Stream allocations as CSV',
+          parameters: parameters(query.allocationsCsv),
+          responses: { '200': { description: 'CSV', content: { 'text/csv': { schema: { type: 'string' } } } }, ...errors },
+        },
+      },
+      '/v1/audit': {
+        get: {
+          operationId: 'listAuditWrites',
+          summary: 'List API write audit entries for the caller tenant',
+          parameters: parameters(query.audit),
+          responses: { '200': ok('ApiWriteAuditList'), ...errors },
         },
       },
     },

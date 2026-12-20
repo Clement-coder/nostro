@@ -8,14 +8,18 @@
  * - `expectations`: create, cancel and amend expectations.
  * - `exceptions`: resolve exceptions.
  * - `journal`: post manual journal entries, close and reopen periods, and move account balances.
- * - `accounts`: start and stop watching an account. Reading the watch list needs `read`.
+ * - `accounts`: start and stop watching an account, create entities, and assign accounts. Reading needs `read`.
+ * - `audit`: read the API write audit log (`GET /v1/audit`).
+ * - `operator`: manage API keys across tenants (`/v1/operator/keys`). Never granted implicitly.
  */
-export const SCOPES = ['read', 'events', 'webhooks', 'expectations', 'exceptions', 'journal', 'accounts'] as const
-export type Scope = (typeof SCOPES)[number]
+export const SCOPES = ['read', 'events', 'webhooks', 'expectations', 'exceptions', 'journal', 'accounts', 'audit'] as const
+export const ALL_SCOPES = [...SCOPES, 'operator'] as const
+export type Scope = (typeof ALL_SCOPES)[number]
 
 /** `METHOD /v1/path` (Fastify's route path, `:param` form) to the scope it needs. Unlisted routes are refused. */
 export const ROUTE_SCOPES: Readonly<Record<string, Scope>> = {
   'GET /v1/movements': 'read',
+  'GET /v1/movements.csv': 'read',
   'GET /v1/movements/:id': 'read',
   'GET /v1/movements/:id/explain': 'read',
   'GET /v1/decisions/replay': 'read',
@@ -24,6 +28,7 @@ export const ROUTE_SCOPES: Readonly<Record<string, Scope>> = {
   'GET /v1/schedules/:id': 'expectations',
   'POST /v1/schedules/:id/end': 'expectations',
   'GET /v1/expectations': 'read',
+  'GET /v1/expectations.csv': 'read',
   'GET /v1/expectations/by-reference': 'read',
   'GET /v1/expectations/:id': 'read',
   'POST /v1/expectations': 'expectations',
@@ -32,9 +37,11 @@ export const ROUTE_SCOPES: Readonly<Record<string, Scope>> = {
   'POST /v1/expectations/:id/cancel': 'expectations',
   'POST /v1/expectations/:id/amend': 'expectations',
   'GET /v1/exceptions': 'read',
+  'GET /v1/exceptions.csv': 'read',
   'GET /v1/exceptions/:id': 'read',
   'POST /v1/exceptions/:id/resolve': 'exceptions',
   'POST /v1/exceptions/resolve': 'exceptions',
+  'GET /v1/allocations.csv': 'read',
   'GET /v1/events': 'events',
   'GET /v1/webhooks': 'webhooks',
   'GET /v1/webhooks/:consumer/status': 'webhooks',
@@ -47,6 +54,7 @@ export const ROUTE_SCOPES: Readonly<Record<string, Scope>> = {
   'GET /v1/periods/check': 'read',
   'POST /v1/periods/close': 'journal',
   'POST /v1/periods/reopen': 'journal',
+  'POST /v1/exports/:format': 'read',
   'GET /v1/reports/trial-balance': 'read',
   'GET /v1/reports/ledger': 'read',
   'GET /v1/reports/balance-sheet': 'read',
@@ -59,4 +67,13 @@ export const ROUTE_SCOPES: Readonly<Record<string, Scope>> = {
   'POST /v1/rounds': 'accounts',
   'GET /v1/rounds/:id': 'read',
   'DELETE /v1/accounts/:account': 'accounts',
+  'GET /v1/entities': 'read',
+  'POST /v1/entities': 'accounts',
+  'GET /v1/entities/:id/accounts': 'read',
+  'POST /v1/entities/:id/accounts': 'accounts',
+  'GET /v1/openings': 'read',
+  'GET /v1/audit': 'audit',
+  'GET /v1/operator/keys': 'operator',
+  'POST /v1/operator/keys': 'operator',
+  'DELETE /v1/operator/keys/:id': 'operator',
 }

@@ -16,6 +16,7 @@ import { doctor } from './commands/doctor.js'
 import { entity } from './commands/entity.js'
 import { keys } from './commands/keys.js'
 import { importCommand } from './commands/import.js'
+import { importHistoryCommand } from './commands/import-history.js'
 import { events } from './commands/events.js'
 import { exceptions } from './commands/exceptions.js'
 import { expect } from './commands/expect.js'
@@ -23,6 +24,7 @@ import { expectations } from './commands/expectations.js'
 import { reverse } from './commands/reverse.js'
 import { cancel } from './commands/cancel.js'
 import { amend } from './commands/amend.js'
+import { audit } from './commands/audit.js'
 import { exportJournal } from './commands/export.js'
 import { journalCommand } from './commands/journal.js'
 import { migrate } from './commands/migrate.js'
@@ -55,6 +57,7 @@ export const COMMANDS: readonly Command[] = [
   expect,
   expectations,
   importCommand,
+  importHistoryCommand,
   cancel,
   reverse,
   amend,
@@ -78,6 +81,7 @@ export const COMMANDS: readonly Command[] = [
   dumpCommand,
   loadCommand,
   tenants,
+  audit,
   serve,
   configCommand,
 ]

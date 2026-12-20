@@ -737,6 +737,43 @@ export const MIGRATIONS: readonly ((s: string) => readonly string[])[] = [
     `ALTER TABLE ${s}.events DROP CHECK events_type_check`,
     `ALTER TABLE ${s}.events ADD CONSTRAINT events_type_check CHECK (type IN (${EVENT_TYPES}))`,
   ],
+  // Query indexes for movements (asset, seq) and expectations (due_at), plus append-only api_writes audit table.
+  (s) => [
+    `CREATE INDEX movements_tenant_asset_seq ON ${s}.movements (tenant_id, asset, seq)`,
+    `CREATE INDEX expectations_tenant_due_at ON ${s}.expectations (tenant_id, due_at)`,
+    `CREATE TABLE ${s}.api_writes (
+       seq          BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+       request_id   VARCHAR(128) NOT NULL,
+       phase        VARCHAR(16) NOT NULL CONSTRAINT api_writes_phase_check CHECK (phase IN ('started', 'finished')),
+       tenant_id    VARCHAR(128) NOT NULL,
+       occurred_at  DATETIME(6) NOT NULL,
+       key_id       VARCHAR(128) NOT NULL,
+       key_label    VARCHAR(255),
+       method       VARCHAR(16) NOT NULL CONSTRAINT api_writes_method_check CHECK (method IN ('POST', 'DELETE')),
+       operation_id VARCHAR(128) NOT NULL,
+       subject_id   VARCHAR(255),
+       body_sha256  VARCHAR(64),
+       status_code  INTEGER,
+       problem_code VARCHAR(128)
+     ) ENGINE=InnoDB`,
+    `CREATE INDEX api_writes_tenant_seq ON ${s}.api_writes (tenant_id, seq)`,
+    `CREATE INDEX api_writes_tenant_request ON ${s}.api_writes (tenant_id, request_id)`,
+    `CREATE INDEX api_writes_tenant_key ON ${s}.api_writes (tenant_id, key_id, seq)`,
+    `CREATE INDEX api_writes_tenant_subject ON ${s}.api_writes (tenant_id, subject_id, seq)`,
+    `CREATE INDEX api_writes_tenant_operation ON ${s}.api_writes (tenant_id, operation_id, seq)`,
+    `CREATE TRIGGER api_writes_append_only_u BEFORE UPDATE ON ${s}.api_writes
+       FOR EACH ROW BEGIN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'api_writes is append-only'; END`,
+    `CREATE TRIGGER api_writes_append_only_d BEFORE DELETE ON ${s}.api_writes
+       FOR EACH ROW BEGIN
+         IF COALESCE(@nostro_tenant_removal, '') = '' OR @nostro_tenant_removal <> OLD.tenant_id THEN
+           SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'api_writes is append-only';
+         END IF;
+       END`,
+  ],
+  // A period close records the blockers it accepted and why (issue #220).
+  (s) => [
+    `ALTER TABLE ${s}.journal_period_actions ADD COLUMN accepted_open TEXT NULL, ADD COLUMN blocker_counts LONGTEXT NULL`,
+  ],
 ]
 
 export const SCHEMA_LISTS = {

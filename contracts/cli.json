@@ -70,6 +70,64 @@
       "usage": "<reference> --reason <why> [--amount <amount>] [options]"
     },
     {
+      "name": "audit",
+      "options": {
+        "after": {
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "jsonl": {
+          "type": "boolean"
+        },
+        "key-id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "string"
+        },
+        "operation-id": {
+          "type": "string"
+        },
+        "order": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "subject-id": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "summary": "List API write audit entries",
+      "supportsJson": true,
+      "supportsJsonl": true,
+      "usage": "[options]"
+    },
+    {
       "name": "cancel",
       "options": {
         "api": {
@@ -509,13 +567,31 @@
         "after": {
           "type": "string"
         },
+        "amount": {
+          "type": "string"
+        },
         "api": {
+          "type": "string"
+        },
+        "asset": {
           "type": "string"
         },
         "config": {
           "type": "string"
         },
         "db": {
+          "type": "string"
+        },
+        "decimals": {
+          "type": "string"
+        },
+        "direction": {
+          "type": "string"
+        },
+        "due-from": {
+          "type": "string"
+        },
+        "due-to": {
           "type": "string"
         },
         "help": {
@@ -531,7 +607,22 @@
         "limit": {
           "type": "string"
         },
+        "max-amount": {
+          "type": "string"
+        },
+        "min-amount": {
+          "type": "string"
+        },
+        "order": {
+          "type": "string"
+        },
+        "overdue": {
+          "type": "boolean"
+        },
         "profile": {
+          "type": "string"
+        },
+        "reference-prefix": {
           "type": "string"
         },
         "status": {
@@ -601,6 +692,9 @@
           "short": "h",
           "type": "boolean"
         },
+        "in-reporting-currency": {
+          "type": "boolean"
+        },
         "include-memo": {
           "type": "boolean"
         },
@@ -611,6 +705,10 @@
           "type": "string"
         },
         "output": {
+          "type": "string"
+        },
+        "price": {
+          "multiple": true,
           "type": "string"
         },
         "profile": {
@@ -667,6 +765,50 @@
       "supportsJson": true,
       "supportsJsonl": false,
       "usage": "<file|-> [options]"
+    },
+    {
+      "name": "import-history",
+      "options": {
+        "account": {
+          "multiple": true,
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "horizon": {
+          "type": "string"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "network": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Import pre-Horizon token transfers from a Hubble JSON Lines export",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "--account <G...> --file <export.jsonl> [options]"
     },
     {
       "name": "journal",
@@ -832,13 +974,25 @@
         "account": {
           "type": "string"
         },
+        "amount": {
+          "type": "string"
+        },
         "api": {
+          "type": "string"
+        },
+        "asset": {
           "type": "string"
         },
         "config": {
           "type": "string"
         },
         "db": {
+          "type": "string"
+        },
+        "decimals": {
+          "type": "string"
+        },
+        "direction": {
           "type": "string"
         },
         "disposition": {
@@ -852,6 +1006,15 @@
           "type": "boolean"
         },
         "limit": {
+          "type": "string"
+        },
+        "max-amount": {
+          "type": "string"
+        },
+        "min-amount": {
+          "type": "string"
+        },
+        "order": {
           "type": "string"
         },
         "profile": {
@@ -919,6 +1082,9 @@
     {
       "name": "period",
       "options": {
+        "accept-open": {
+          "type": "string"
+        },
         "api": {
           "type": "string"
         },
@@ -951,10 +1117,10 @@
           "type": "string"
         }
       },
-      "summary": "Close or reopen a tenant accounting period",
+      "summary": "Check, close, reopen a tenant accounting period, or list its history",
       "supportsJson": true,
       "supportsJsonl": false,
-      "usage": "<close|reopen> [options]"
+      "usage": "<check|close|reopen|list> [options]"
     },
     {
       "name": "post",
@@ -1151,6 +1317,12 @@
         "json": {
           "type": "boolean"
         },
+        "known-at": {
+          "type": "string"
+        },
+        "known-at-before": {
+          "type": "string"
+        },
         "method": {
           "type": "string"
         },
@@ -1167,7 +1339,7 @@
       "summary": "Trial balance, account ledger, balance sheet, income statement, aging, and gains",
       "supportsJson": true,
       "supportsJsonl": false,
-      "usage": "<trial-balance|ledger|balance-sheet|income|aging|gains> [options]"
+      "usage": "<trial-balance|ledger|balance-sheet|income|aging|changes|gains> [options]"
     },
     {
       "name": "resolve",

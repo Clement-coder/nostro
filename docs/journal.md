@@ -628,6 +628,7 @@ await valueMovements({ store, tenantId: 'acme', priceSource, reportingAsset: USD
 - **Price sources:** `PriceSource` interface provides `price(base, quote, timestamp)`. `HorizonPriceSource` fetches one-hour trade aggregations from Horizon. `MapPriceSource` uses an in-memory price map.
 - **Integer arithmetic:** Fractional prices `PriceFraction` (`{ n: bigint, d: bigint }`) and round-half-up integer arithmetic prevent float drift.
 - **CSV export:** `journalCsv` includes a `value` column populated from recorded valuations.
+- **API streaming exports:** `POST /v1/exports/{format}` (`quickbooks`, `xero`, `beancount`, `ofx`) and `GET /v1/{movements,expectations,exceptions,allocations}.csv` stream the same core outputs over HTTP and via `nostro export --api`.
 - Only the segment containing the movement is eligible; empty segments and contract tokens remain unvalued. A classic asset used as the reporting currency is explicit: USDC is never silently treated as USD.
 - Movements without a price are skipped (not guessed).
 

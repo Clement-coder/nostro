@@ -67,10 +67,53 @@ describe('nostro period', () => {
     expect(listJson[0].blockerCounts).toMatchObject({ pendingMovements: 1, syncBehindAccounts: 1 })
   })
 
+  it('prints the check report as text, lists an empty and a reopened history (issue #220)', async () => {
+    const cwd = await migrated()
+    const empty = await nostro(cwd, ['period', 'list'])
+    expect(empty).toMatchObject({ code: 0, stdout: 'No period actions recorded.\n' })
+    expect(JSON.parse((await nostro(cwd, ['period', 'list', '--json'])).stdout)).toEqual([])
+
+    const clean = await nostro(cwd, ['period', 'check', '--through', '2026-09-30'])
+    expect(clean.code, clean.stderr).toBe(0)
+    expect(clean.stdout).toContain('Period check through 2026-09-30T23:59:59.999Z for default:')
+    expect(clean.stdout).toContain('no pending movements')
+    expect(clean.stdout).toContain('no open exceptions')
+    expect(clean.stdout).toContain('all watched accounts synced through the period')
+    expect(clean.stdout).toContain('no decided movements without journal entries')
+    expect(clean.stdout).toContain('OK: safe to close.')
+
+    const store = new SqliteStore({ filename: join(cwd, 'nostro.db') })
+    await store.transaction(async (tx) => {
+      await tx.insertMovements([{
+        tenantId: 'default', account: A, network: 'testnet', source: 'fixture', externalId: 'late',
+        direction: 'credit', kind: 'transfer', amount: Money.parse('7', NATIVE),
+        occurredAt: new Date('2026-09-20T00:00:00Z'), ledger: 9,
+      }])
+      await tx.addWatchedAccount({ tenantId: 'default', account: B, source: 'api', addedAt: new Date('2026-09-01T00:00:00Z') })
+    })
+    await store.close()
+
+    const blocked = await nostro(cwd, ['period', 'check', '--through', '2026-09-30'])
+    expect(blocked.code).toBe(1)
+    expect(blocked.stdout).toContain('1 pending movement(s):')
+    expect(blocked.stdout).toContain('1 watched account(s) not synced through the period:')
+    expect(blocked.stdout).toContain(`${B}  (never_synced)`)
+    expect(blocked.stdout).toContain('Blocked: resolve the issues above')
+
+    expect((await nostro(cwd, ['period', 'close', '--through', '2026-09-30', '--note', 'Q3', '--accept-open', 'known'])).code).toBe(0)
+    expect((await nostro(cwd, ['period', 'reopen', '--reason', 'late invoice'])).code).toBe(0)
+    const list = await nostro(cwd, ['period', 'list'])
+    expect(list.code, list.stderr).toBe(0)
+    expect(list.stdout).toContain('note: Q3')
+    expect(list.stdout).toContain('reopen   reason: late invoice')
+  })
+
   it('refuses options that belong to the other action, or are missing', async () => {
     const cwd = await migrated()
     for (const [argv, message] of [
       [[], 'Use "nostro period check"'],
+      [['bogus'], 'Use "nostro period check"'],
+      [['check'], 'period check requires --through'],
       [['close'], 'requires --through'],
       [['close', '--through', '2026-09-30', '--reason', 'x'], '--reason only applies to period reopen'],
       [['reopen'], 'requires --reason'],

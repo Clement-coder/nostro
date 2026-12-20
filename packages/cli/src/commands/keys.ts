@@ -1,18 +1,13 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { ApiKeyRow } from '@nostro-labs/nostro'
 import { NotFoundError } from '@nostro-labs/nostro'
-import { keyDigest, SCOPES } from '@nostro-labs/server'
+import { ALL_SCOPES, generatePlainApiKey, keyDigest, validateNewKeyInput } from '@nostro-labs/server'
 import type { Scope } from '@nostro-labs/server'
 import { COMMON, CliError, UsageError, database, flag, positionals, string } from '../args.js'
 import type { Command } from '../command.js'
 import { COMMON_HELP } from '../command.js'
 import { clean, json, table, write } from '../io.js'
-import { TENANT_ID } from '../serve-tenants.js'
 import { assertCurrent, openStore } from '../store.js'
-
-/** A key is `nstk_` and 43 characters of base64url: 256 random bits, and a prefix secret scanners can find. */
-const KEY_PREFIX = 'nstk_'
-const LABEL_MAX = 80
 
 const HELP = `Manages the API keys that \`nostro serve\` accepts from its store. A key is shown once, when it is
 created; only its digest is kept, so a lost key cannot be recovered, only revoked and replaced.
@@ -22,7 +17,7 @@ A revoked key is refused on the next request, with no restart.
   nostro keys list [--tenant <id>]
   nostro keys revoke <id>
 
-Scopes: read, events, webhooks, expectations, exceptions, journal, accounts (see packages/server/README.md).
+Scopes: read, events, webhooks, expectations, exceptions, journal, accounts, audit, operator (see packages/server/README.md).
 Keys from NOSTRO_API_KEYS or --keys-file are not in the store, so this command does not list or
 revoke them; change those in the environment and restart.
 
@@ -35,9 +30,9 @@ const SUBCOMMANDS = ['create', 'list', 'revoke'] as const
 
 function parseScopes(list: string): Scope[] {
   const names = list.split(',').map((n) => n.trim()).filter((n) => n !== '')
-  if (names.length === 0) throw new UsageError(`--scopes needs at least one scope: ${SCOPES.join(', ')}.`)
+  if (names.length === 0) throw new UsageError(`--scopes needs at least one scope: ${ALL_SCOPES.join(', ')}.`)
   for (const name of names) {
-    if (!(SCOPES as readonly string[]).includes(name)) throw new UsageError(`Unknown scope ${clean(name)}; scopes are ${SCOPES.join(', ')}.`)
+    if (!(ALL_SCOPES as readonly string[]).includes(name)) throw new UsageError(`Unknown scope ${clean(name)}; scopes are ${ALL_SCOPES.join(', ')}.`)
   }
   return [...new Set(names)] as Scope[]
 }
@@ -66,22 +61,33 @@ export const keys: Command = {
       if (action === 'create') {
         if (rest.length > 0) throw new UsageError('keys create takes options only.')
         const tenantId = string(args, 'tenant')
-        if (tenantId === undefined || !TENANT_ID.test(tenantId)) {
-          throw new UsageError('keys create needs --tenant <id>, without spaces, [ ], or :.')
-        }
-        const label = (string(args, 'label') ?? '').trim()
-        if (label === '' || label.length > LABEL_MAX) throw new UsageError(`keys create needs --label <text> of 1 to ${LABEL_MAX} characters.`)
+        if (tenantId === undefined) throw new UsageError('keys create needs --tenant <id>, without spaces, [ ], or :.')
+        const label = string(args, 'label') ?? ''
+        if (label.trim() === '') throw new UsageError(`keys create needs --label <text> of 1 to 80 characters.`)
         const scopes = parseScopes(string(args, 'scopes') ?? '')
-        const plain = KEY_PREFIX + randomBytes(32).toString('base64url')
+        let valid: ReturnType<typeof validateNewKeyInput>
+        try {
+          valid = validateNewKeyInput({ tenant: tenantId, label, scopes }, { allowOperator: true })
+        } catch (err) {
+          throw new UsageError(err instanceof Error ? err.message : 'Invalid key options.')
+        }
+        const plain = generatePlainApiKey()
         const row = await store.transaction((tx) =>
-          tx.insertApiKey({ id: randomUUID(), tenantId, label, digest: keyDigest(plain), scopes, createdAt: new Date() }),
+          tx.insertApiKey({
+            id: randomUUID(),
+            tenantId: valid.tenant,
+            label: valid.label,
+            digest: keyDigest(plain),
+            scopes: valid.scopes,
+            createdAt: new Date(),
+          }),
         )
         if (flag(args, 'json')) {
-          await write(io.stdout, json({ id: row.id, tenant: tenantId, label, scopes, key: plain }))
+          await write(io.stdout, json({ id: row.id, tenant: valid.tenant, label: valid.label, scopes: valid.scopes, key: plain }))
         } else {
           await write(
             io.stdout,
-            `Created key ${row.id} for tenant ${clean(tenantId)} with scopes ${scopes.join(', ')}.\n` +
+            `Created key ${row.id} for tenant ${clean(valid.tenant)} with scopes ${valid.scopes.join(', ')}.\n` +
               `Key (shown once; store it now):\n${plain}\n`,
           )
         }

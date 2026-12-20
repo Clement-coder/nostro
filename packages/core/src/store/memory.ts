@@ -60,7 +60,6 @@ import {
   assertValidNewException,
   assertValidNewExpectation,
   assertValidNewMovement,
-  ValidationError,
 } from '../model/index.js'
 import type {
   AccountOpeningQuery,
@@ -104,7 +103,16 @@ import { Money } from '../money/index.js'
 import { refundParts, refundCoverage } from './refunds.js'
 import { postAccrual } from './accrual.js'
 import { ConstraintError, NotFoundError, TransactionClosedError } from './store.js'
-import type { ApiKeyRow, NewApiKeyRow, SyncStateRow, WatchedAccountRow } from './store.js'
+import type {
+  ApiKeyRow,
+  ApiWriteAuditEntry,
+  ApiWriteQuery,
+  ApiWriteRow,
+  NewApiKeyRow,
+  NewApiWriteRow,
+  SyncStateRow,
+  WatchedAccountRow,
+} from './store.js'
 import { EventHistoryPrunedError, eventCursorKey } from './events.js'
 import type { EventQuery, NewOutboxEvent, OutboxEvent, PruneEventsResult } from './events.js'
 import type { Schedule, ScheduleQuery } from '../model/index.js'
@@ -166,6 +174,8 @@ interface State {
   readonly deliveryAttempts: Map<string, DeliveryAttempt>
   rewindSeq: number
   readonly rewinds: Map<string, Rewind>
+  apiWriteSeq: number
+  readonly apiWrites: ApiWriteRow[]
   /** Movement id → its entry ids in posting order. Arrays are replaced, never pushed to. */
   readonly journalByMovement: Map<string, readonly string[]>
   readonly refunds: Map<string, RefundLink>
@@ -214,6 +224,8 @@ function emptyState(): State {
     deliveryAttempts: new Map(),
     rewindSeq: 0,
     rewinds: new Map(),
+    apiWriteSeq: 0,
+    apiWrites: [],
     periodActions: [],
     refunds: new Map(),
     valuations: new Map(),
@@ -252,6 +264,8 @@ function cloneState(s: State): State {
     deliveryAttempts: new Map(s.deliveryAttempts),
     rewindSeq: s.rewindSeq,
     rewinds: new Map(s.rewinds),
+    apiWriteSeq: s.apiWriteSeq,
+    apiWrites: [...s.apiWrites],
     periodActions: [...s.periodActions],
     refunds: new Map(s.refunds),
     valuations: new Map(s.valuations),
@@ -260,6 +274,26 @@ function cloneState(s: State): State {
 }
 
 const key = (...parts: readonly string[]): string => JSON.stringify(parts)
+
+function matchesAmountRange(
+  value: Money,
+  q: { readonly amount?: Money; readonly minAmount?: Money; readonly maxAmount?: Money },
+): boolean {
+  if (q.amount !== undefined) {
+    if (value.asset !== q.amount.asset || value.decimals !== q.amount.decimals || value.raw !== q.amount.raw) return false
+  }
+  if (q.minAmount !== undefined) {
+    if (value.asset !== q.minAmount.asset || value.decimals !== q.minAmount.decimals || value.raw < q.minAmount.raw) {
+      return false
+    }
+  }
+  if (q.maxAmount !== undefined) {
+    if (value.asset !== q.maxAmount.asset || value.decimals !== q.maxAmount.decimals || value.raw > q.maxAmount.raw) {
+      return false
+    }
+  }
+  return true
+}
 const movementKey = (m: { tenantId: string; network: string; source: string; externalId: string }) =>
   key(m.tenantId, m.network, m.source, m.externalId)
 const decisionKey = (tenantId: string, movementId: string) => key(tenantId, movementId)
@@ -317,6 +351,7 @@ abstract class MemoryReader implements StoreReader {
     this.check()
     if (q.ids?.length === 0) return []
     const ids = q.ids === undefined ? null : new Set(q.ids)
+    const desc = q.order === 'desc'
     const out: Movement[] = []
     for (const m of this.snapshot().movements.values()) {
       if (m.tenantId !== q.tenantId) continue
@@ -327,14 +362,17 @@ abstract class MemoryReader implements StoreReader {
       if (q.txHash !== undefined && m.txHash !== q.txHash) continue
       if (q.counterparty !== undefined && m.counterparty !== q.counterparty) continue
       if (q.kind !== undefined && m.kind !== q.kind) continue
+      if (q.asset !== undefined && m.amount.asset !== q.asset) continue
+      if (q.direction !== undefined && m.direction !== q.direction) continue
+      if (!matchesAmountRange(m.amount, q)) continue
       if (q.fromLedger !== undefined && m.ledger < q.fromLedger) continue
       if (q.toLedger !== undefined && m.ledger >= q.toLedger) continue
       if (q.occurredFrom !== undefined && m.occurredAt.getTime() < q.occurredFrom.getTime()) continue
       if (q.occurredBefore !== undefined && m.occurredAt.getTime() >= q.occurredBefore.getTime()) continue
-      if (q.afterSeq !== undefined && m.seq <= q.afterSeq) continue
+      if (q.afterSeq !== undefined && (desc ? m.seq >= q.afterSeq : m.seq <= q.afterSeq)) continue
       out.push(m)
     }
-    out.sort((a, b) => a.seq - b.seq)
+    out.sort((a, b) => (desc ? b.seq - a.seq : a.seq - b.seq))
     return q.limit === undefined ? out : out.slice(0, q.limit)
   }
 
@@ -379,6 +417,7 @@ abstract class MemoryReader implements StoreReader {
     this.check()
     if (q.ids?.length === 0) return []
     const ids = q.ids === undefined ? null : new Set(q.ids)
+    const desc = q.order === 'desc'
     const out: Expectation[] = []
     for (const e of this.snapshot().expectations.values()) {
       if (e.tenantId !== q.tenantId) continue
@@ -386,14 +425,26 @@ abstract class MemoryReader implements StoreReader {
       if (q.account !== undefined && e.account !== q.account) continue
       if (q.asset !== undefined && e.amount.asset !== q.asset) continue
       if (q.direction !== undefined && e.direction !== q.direction) continue
+      if (!matchesAmountRange(e.amount, q)) continue
+      if (q.dueFrom !== undefined && (e.dueAt === null || e.dueAt.getTime() < q.dueFrom.getTime())) continue
+      if (q.dueTo !== undefined && (e.dueAt === null || e.dueAt.getTime() >= q.dueTo.getTime())) continue
+      if (
+        q.overdueBefore !== undefined &&
+        ((e.status !== 'open' && e.status !== 'partially_paid') ||
+          e.dueAt === null ||
+          e.dueAt.getTime() >= q.overdueBefore.getTime())
+      ) {
+        continue
+      }
+      if (q.referencePrefix !== undefined && !e.reference.startsWith(q.referencePrefix)) continue
       if (q.status !== undefined && !q.status.includes(e.status)) continue
       if (q.expiresBefore && (!e.expiresAt || e.expiresAt > q.expiresBefore)) continue
       if (q.muxedId !== undefined && e.muxedId !== q.muxedId) continue
-      if (q.afterSeq !== undefined && e.seq <= q.afterSeq) continue
+      if (q.afterSeq !== undefined && (desc ? e.seq >= q.afterSeq : e.seq <= q.afterSeq)) continue
       out.push(e)
-      if (q.limit !== undefined && out.length >= q.limit) break
     }
-    return out
+    out.sort((a, b) => (desc ? b.seq - a.seq : a.seq - b.seq))
+    return q.limit === undefined ? out : out.slice(0, q.limit)
   }
 
   async listAllocations(q: AllocationQuery): Promise<Allocation[]> {
@@ -458,6 +509,7 @@ abstract class MemoryReader implements StoreReader {
     const ids = q.ids === undefined ? null : new Set(q.ids)
     const movementIds = q.movementIds === undefined ? null : new Set(q.movementIds)
     const expectationIds = q.expectationIds === undefined ? null : new Set(q.expectationIds)
+    const desc = q.order === 'desc'
     const out: ExceptionRecord[] = []
     for (const e of this.snapshot().exceptions.values()) {
       if (e.tenantId !== q.tenantId) continue
@@ -468,11 +520,11 @@ abstract class MemoryReader implements StoreReader {
       if (movementIds !== null && (e.movementId === null || !movementIds.has(e.movementId))) continue
       if (q.expectationId !== undefined && e.expectationId !== q.expectationId) continue
       if (expectationIds !== null && (e.expectationId === null || !expectationIds.has(e.expectationId))) continue
-      if (q.afterSeq !== undefined && e.seq <= q.afterSeq) continue
+      if (q.afterSeq !== undefined && (desc ? e.seq >= q.afterSeq : e.seq <= q.afterSeq)) continue
       out.push(e)
-      if (q.limit !== undefined && out.length >= q.limit) break
     }
-    return out
+    out.sort((a, b) => (desc ? b.seq - a.seq : a.seq - b.seq))
+    return q.limit === undefined ? out : out.slice(0, q.limit)
   }
 
   async listEvents(q: EventQuery): Promise<OutboxEvent[]> {
@@ -616,12 +668,13 @@ abstract class MemoryReader implements StoreReader {
     const ids =
       q.movementId === undefined ? [...state.journal.keys()] : (state.journalByMovement.get(q.movementId) ?? [])
     const movementIds = q.movementIds === undefined ? null : new Set(q.movementIds)
+    const desc = q.order === 'desc'
     const out: JournalEntry[] = []
     for (const id of ids) {
       const e = state.journal.get(id)!
       if (e.tenantId !== q.tenantId) continue
       if (movementIds !== null && (e.movementId === null || !movementIds.has(e.movementId))) continue
-      if (q.afterSeq !== undefined && e.seq <= q.afterSeq) continue
+      if (q.afterSeq !== undefined && (desc ? e.seq >= q.afterSeq : e.seq <= q.afterSeq)) continue
       if (q.effectiveFrom !== undefined && e.effectiveAt.getTime() < q.effectiveFrom.getTime()) continue
       if (q.effectiveBefore !== undefined && e.effectiveAt.getTime() >= q.effectiveBefore.getTime()) continue
       if (q.postedBefore !== undefined && e.postedAt.getTime() >= q.postedBefore.getTime()) continue
@@ -629,7 +682,7 @@ abstract class MemoryReader implements StoreReader {
       if (q.entityId !== undefined && !e.lines.some((l) => l.entityId === q.entityId)) continue
       out.push(e)
     }
-    out.sort((a, b) => a.seq - b.seq)
+    out.sort((a, b) => (desc ? b.seq - a.seq : a.seq - b.seq))
     return q.limit === undefined ? out : out.slice(0, q.limit)
   }
 
@@ -730,6 +783,49 @@ abstract class MemoryReader implements StoreReader {
       out.push(v)
     }
     return out
+  }
+
+  async listApiWrites(q: ApiWriteQuery): Promise<ApiWriteAuditEntry[]> {
+    this.check()
+    const desc = q.order === 'desc'
+    const byRequest = new Map<string, { started?: ApiWriteRow; finished?: ApiWriteRow }>()
+    for (const row of this.snapshot().apiWrites) {
+      if (row.tenantId !== q.tenantId) continue
+      const pair = byRequest.get(row.requestId) ?? {}
+      if (row.phase === 'started') pair.started = row
+      else pair.finished = row
+      byRequest.set(row.requestId, pair)
+    }
+    const out: ApiWriteAuditEntry[] = []
+    for (const { started, finished } of byRequest.values()) {
+      const base = started ?? finished
+      if (base === undefined) continue
+      if (q.keyId !== undefined && base.keyId !== q.keyId) continue
+      if (q.subjectId !== undefined && (finished?.subjectId ?? started?.subjectId) !== q.subjectId) continue
+      if (q.operationId !== undefined && base.operationId !== q.operationId) continue
+      if (q.from !== undefined && base.occurredAt.getTime() < q.from.getTime()) continue
+      if (q.to !== undefined && base.occurredAt.getTime() >= q.to.getTime()) continue
+      if (q.afterSeq !== undefined && (desc ? base.seq >= q.afterSeq : base.seq <= q.afterSeq)) continue
+      out.push(
+        Object.freeze({
+          seq: base.seq,
+          requestId: base.requestId,
+          tenantId: base.tenantId,
+          startedAt: copyDate(base.occurredAt),
+          finishedAt: finished === undefined ? null : copyDate(finished.occurredAt),
+          keyId: base.keyId,
+          keyLabel: base.keyLabel,
+          method: base.method,
+          operationId: base.operationId,
+          subjectId: finished?.subjectId ?? base.subjectId,
+          bodySha256: base.bodySha256,
+          statusCode: finished?.statusCode ?? null,
+          problemCode: finished?.problemCode ?? null,
+        }),
+      )
+    }
+    out.sort((a, b) => (desc ? b.seq - a.seq : a.seq - b.seq))
+    return q.limit === undefined ? out : out.slice(0, q.limit)
   }
 }
 
@@ -1039,6 +1135,18 @@ class MemoryTx extends MemoryReader implements StoreTx {
       if (row.lastUsedAt !== null && row.lastUsedAt.getTime() >= at.getTime()) continue
       this.draft.apiKeys.set(id, Object.freeze({ ...row, lastUsedAt: copyDate(at) }))
     }
+  }
+
+  async insertApiWrite(input: NewApiWriteRow): Promise<ApiWriteRow> {
+    this.check()
+    const seq = ++this.draft.apiWriteSeq
+    const row: ApiWriteRow = Object.freeze({
+      ...input,
+      seq,
+      occurredAt: copyDate(input.occurredAt),
+    })
+    this.draft.apiWrites.push(row)
+    return row
   }
 
   async addWatchedAccount(row: WatchedAccountRow): Promise<WatchedAccountRow> {
@@ -1701,7 +1809,7 @@ export class MemoryStore extends MemoryReader implements LoadableStore, TenantAd
           case 'journal_period':
             draft.periodActions = [
               ...draft.periodActions,
-              Object.freeze({ tenantId, action: 'close', through: copyDate(rec.data.through), note: rec.data.note, reason: null, at: copyDate(rec.data.closedAt) }),
+              Object.freeze({ tenantId, action: 'close' as const, through: copyDate(rec.data.through), note: rec.data.note, reason: null, acceptedOpen: null, blockerCounts: Object.freeze({}), at: copyDate(rec.data.closedAt) }),
             ]
             break
           case 'journal_entry': {
