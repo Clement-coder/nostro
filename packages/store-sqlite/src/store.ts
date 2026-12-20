@@ -57,6 +57,7 @@ import type {
   InternalTransferQuery,
   JournalEntry,
   JournalPeriod,
+  JournalPeriodAction,
   JournalQuery,
   Json,
   Memo,
@@ -111,6 +112,7 @@ import {
   Money,
   NotFoundError,
   TransactionClosedError,
+  ValidationError,
   assertValidNewAccountEntity,
   assertValidNewAccountOpening,
   assertValidNewAllocation,
@@ -152,7 +154,6 @@ import {
   SchemaVersionError,
   compareSchemaManifest,
   verifyLoadedMovements,
-  ValidationError,
   eventSeqMapper,
   isOutboxCursor,
   oldestFirst,
@@ -567,6 +568,34 @@ const toSyncState = (row: Row): SyncStateRow => ({
   lastErrorAt: row.last_error_at === null ? null : new Date(row.last_error_at as number),
 })
 
+/** One row of the append-only period history, with parsed blocker counts. */
+const periodActionFromRow = (row: Row): JournalPeriodAction => ({
+  tenantId: row.tenant_id as string,
+  action: row.action as 'close' | 'reopen',
+  through: row.closed_through === null ? null : new Date(row.closed_through as number),
+  note: row.note as string | null,
+  reason: row.reason as string | null,
+  acceptedOpen: row.accepted_open as string | null,
+  blockerCounts: parseBlockerCounts(row.blocker_counts),
+  at: new Date(row.created_at as number),
+})
+
+/** Blocker counts are stored as a JSON object of non-negative integers. */
+function parseBlockerCounts(raw: unknown): Readonly<Record<string, number>> {
+  if (typeof raw !== 'string' || raw.trim() === '') return {}
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+    const out: Record<string, number> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'number' && Number.isInteger(value) && value >= 0) out[key] = value
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
 class SqliteReader implements StoreReader {
   constructor(private readonly connection: () => Database.Database) {}
 
@@ -848,6 +877,7 @@ w.add('tenant_id = ?', query.tenantId)
       .add(desc ? 'seq < ?' : 'seq > ?', q.afterSeq)
       .add('effective_at >= ?', q.effectiveFrom?.getTime())
       .add('effective_at < ?', q.effectiveBefore?.getTime())
+      .add('posted_at < ?', q.postedBefore?.getTime())
       .add(
         'EXISTS (SELECT 1 FROM journal_lines l WHERE l.entry_id = journal_entries.id AND l.account = ?)',
         q.account,
@@ -919,6 +949,13 @@ w.add('tenant_id = ?', query.tenantId)
       note: row.note as string | null,
       closedAt: new Date(row.created_at as number),
     })
+  }
+
+  async listJournalPeriodHistory(tenantId: string): Promise<JournalPeriodAction[]> {
+    return this.all(
+      'SELECT action, closed_through, note, reason, accepted_open, blocker_counts, created_at FROM journal_period_actions WHERE tenant_id = ? ORDER BY seq',
+      [tenantId],
+    ).map(periodActionFromRow)
   }
 
   async listRefundLinks(q: RefundQuery): Promise<RefundLink[]> {
@@ -1065,13 +1102,26 @@ class SqliteTx extends SqliteReader implements StoreTx {
     return this.getJournalPeriod(tenantId)
   }
 
-  async closeJournalPeriod(tenantId: string, through: Date, note: string | null): Promise<void> {
-    checkJournalPeriodClose(tenantId, through, note)
-    await this.lockJournalPeriod(tenantId)
+  async closeJournalPeriod(
+    tenantId: string,
+    through: Date,
+    note: string | null,
+    acceptedOpen?: string | null,
+    blockerCounts?: Readonly<Record<string, number>>,
+  ): Promise<void> {
+    const current = await this.lockJournalPeriod(tenantId)
+    checkJournalPeriodClose(tenantId, through, note, current?.through ?? null, acceptedOpen ?? null)
     this.exec(
-      `INSERT INTO journal_period_actions (tenant_id, action, closed_through, note, reason, created_at)
-       VALUES (?, 'close', ?, ?, NULL, ?)`,
-      [tenantId, through.getTime(), note, this.now().getTime()],
+      `INSERT INTO journal_period_actions (tenant_id, action, closed_through, note, reason, accepted_open, blocker_counts, created_at)
+       VALUES (?, 'close', ?, ?, NULL, ?, ?, ?)`,
+      [
+        tenantId,
+        through.getTime(),
+        note,
+        acceptedOpen ?? null,
+        JSON.stringify(blockerCounts ?? {}),
+        this.now().getTime(),
+      ],
     )
   }
 
@@ -1079,8 +1129,8 @@ class SqliteTx extends SqliteReader implements StoreTx {
     const period = await this.lockJournalPeriod(tenantId)
     checkJournalPeriodReopen(tenantId, reason, period !== null)
     this.exec(
-      `INSERT INTO journal_period_actions (tenant_id, action, closed_through, note, reason, created_at)
-       VALUES (?, 'reopen', NULL, NULL, ?, ?)`,
+      `INSERT INTO journal_period_actions (tenant_id, action, closed_through, note, reason, accepted_open, blocker_counts, created_at)
+       VALUES (?, 'reopen', NULL, NULL, ?, NULL, '{}', ?)`,
       [tenantId, reason, this.now().getTime()],
     )
   }

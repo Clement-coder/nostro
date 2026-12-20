@@ -989,6 +989,11 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
     CREATE TRIGGER api_writes_no_delete BEFORE DELETE ON ${s}.api_writes
       FOR EACH ROW EXECUTE FUNCTION ${s}.api_writes_append_only();
   `,
+  // A period close records the blockers it accepted and why (issue #220).
+  (s) => `
+    ALTER TABLE ${s}.journal_period_actions ADD COLUMN IF NOT EXISTS accepted_open text,
+      ADD COLUMN IF NOT EXISTS blocker_counts jsonb;
+  `,
 ]
 
 export const SCHEMA_LISTS = {

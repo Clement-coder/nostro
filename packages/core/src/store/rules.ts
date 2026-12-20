@@ -284,7 +284,19 @@ export function checkCursorValue(value: string): void {
   assertStorableText('cursor', value)
 }
 
-export function checkJournalPeriodClose(tenantId: string, through: Date, note: string | null): void {
+/**
+ * Shared close validation. `currentThrough` is the active close's bound, read
+ * under the period lock by the caller: a close at or before it is refused with
+ * `journal_period_backwards`, because reopening (which demands a reason) is
+ * the audited way back, not a silent second close.
+ */
+export function checkJournalPeriodClose(
+  tenantId: string,
+  through: Date,
+  note: string | null,
+  currentThrough?: Date | null,
+  acceptedOpen?: string | null,
+): void {
   if (typeof tenantId !== 'string' || tenantId.trim() === '') {
     throw new ValidationError('tenantId', 'must be a non-empty string')
   }
@@ -295,6 +307,19 @@ export function checkJournalPeriodClose(tenantId: string, through: Date, note: s
   if (note !== null) {
     if (typeof note !== 'string' || note.trim() === '') throw new ValidationError('note', 'must be non-empty')
     assertStorableText('note', note)
+  }
+  if (acceptedOpen !== undefined && acceptedOpen !== null) {
+    if (typeof acceptedOpen !== 'string' || acceptedOpen.trim() === '') {
+      throw new ValidationError('acceptedOpen', 'must be a non-empty string when provided')
+    }
+    assertStorableText('acceptedOpen', acceptedOpen)
+  }
+  if (currentThrough !== undefined && currentThrough !== null && through.getTime() <= currentThrough.getTime()) {
+    throw new ConstraintError(
+      'journal_period_backwards',
+      `tenant ${tenantId} is already closed through ${new Date(currentThrough).toISOString()}; ` +
+        `a close at ${through.toISOString()} would reopen later dates with no reason. Use reopen, which requires one.`,
+    )
   }
 }
 

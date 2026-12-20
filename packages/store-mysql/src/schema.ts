@@ -770,6 +770,10 @@ export const MIGRATIONS: readonly ((s: string) => readonly string[])[] = [
          END IF;
        END`,
   ],
+  // A period close records the blockers it accepted and why (issue #220).
+  (s) => [
+    `ALTER TABLE ${s}.journal_period_actions ADD COLUMN accepted_open TEXT NULL, ADD COLUMN blocker_counts LONGTEXT NULL`,
+  ],
 ]
 
 export const SCHEMA_LISTS = {

@@ -1051,6 +1051,11 @@ PRIMARY KEY (tenant_id, destination)
       WHEN nostro_tenant_removal_allowed(OLD.tenant_id) = 0
       BEGIN SELECT RAISE(ABORT, 'api_writes is append-only'); END;
   `,
+  // A period close records the blockers it accepted and why (issue #220).
+  `
+    ALTER TABLE journal_period_actions ADD COLUMN accepted_open TEXT;
+    ALTER TABLE journal_period_actions ADD COLUMN blocker_counts TEXT;
+  `,
 ]
 
 export const SCHEMA_LISTS = {

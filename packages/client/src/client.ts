@@ -25,7 +25,12 @@ import type {
   BalanceSheetReport,
   BatchCreateResult,
   BatchResolution,
+  AgingReportParams,
+  AgingReportResult,
   CancelExpectationBody,
+  CheckPeriodParams,
+  ClosePeriodBody,
+  ClosePeriodResult,
   ConsumerStatus,
   CreateEntityBody,
   CreateExpectationBody,
@@ -45,6 +50,7 @@ import type {
   IntercompanyParams,
   IntercompanyReport,
   JournalCsvParams,
+  JournalPeriodAction,
   JsonObject,
   ListAuditParams,
   ListExceptionsParams,
@@ -61,8 +67,13 @@ import type {
   MovementDetail,
   OpenApiDocument,
   PagingParams,
+  PeriodCheckReport,
   PostJournalEntryBody,
   Query,
+  ReopenPeriodBody,
+  ReopenPeriodResult,
+  ReportChangesParams,
+  ReportChangesResult,
   ReplayDecisionsParams,
   ReplayWebhookBody,
   ResolveExceptionsBody,
@@ -149,6 +160,12 @@ export interface NostroClient {
   intercompanyReport(params?: IntercompanyParams): Promise<IntercompanyReport>
   incomeStatement(params?: IncomeStatementParams): Promise<IncomeStatementReport>
   moveAccount(body: MoveAccountBody): Promise<MoveAccountResult>
+  listPeriods(): Promise<readonly JournalPeriodAction[]>
+  checkPeriod(params: CheckPeriodParams): Promise<PeriodCheckReport>
+  closePeriod(body: ClosePeriodBody): Promise<ClosePeriodResult>
+  reopenPeriod(body: ReopenPeriodBody): Promise<ReopenPeriodResult>
+  agingReport(params?: AgingReportParams): Promise<AgingReportResult>
+  reportChanges(params: ReportChangesParams): Promise<ReportChangesResult>
   listEntities(): Promise<readonly EntityRecord[]>
   createEntity(body: CreateEntityBody): Promise<EntityRecord>
   listEntityAccounts(id: string): Promise<readonly AccountEntityRecord[]>
@@ -462,6 +479,30 @@ class Client implements NostroClient {
 
   moveAccount(body: MoveAccountBody): Promise<MoveAccountResult> {
     return this.request({ method: 'POST', path: '/v1/chart/move', body })
+  }
+
+  listPeriods(): Promise<readonly JournalPeriodAction[]> {
+    return this.request({ method: 'GET', path: '/v1/periods' })
+  }
+
+  checkPeriod(params: CheckPeriodParams): Promise<PeriodCheckReport> {
+    return this.request({ method: 'GET', path: '/v1/periods/check', query: { ...params } })
+  }
+
+  closePeriod(body: ClosePeriodBody): Promise<ClosePeriodResult> {
+    return this.request({ method: 'POST', path: '/v1/periods/close', body })
+  }
+
+  reopenPeriod(body: ReopenPeriodBody): Promise<ReopenPeriodResult> {
+    return this.request({ method: 'POST', path: '/v1/periods/reopen', body })
+  }
+
+  agingReport(params: AgingReportParams = {}): Promise<AgingReportResult> {
+    return this.request({ method: 'GET', path: '/v1/reports/aging', query: { ...params } })
+  }
+
+  reportChanges(params: ReportChangesParams): Promise<ReportChangesResult> {
+    return this.request({ method: 'GET', path: '/v1/reports/changes', query: { ...params } })
   }
 
   async listEntities(): Promise<readonly EntityRecord[]> {

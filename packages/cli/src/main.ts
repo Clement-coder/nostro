@@ -155,6 +155,10 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     const loaded = loadConfig(io, path, profile)
     const resolvedIo = loaded === undefined ? io : { ...io, config: loaded }
     if (command.name !== 'config') {
+      const hasApi = string(args, 'api') !== undefined || resolvedIo.env.NOSTRO_API_URL !== undefined
+      if (hasApi && !REMOTE_COMMANDS.has(command.name)) {
+        throw new CliError(`${command.name} needs a local database; --api is a remote connection without one.`)
+      }
       const mode = remote(args, resolvedIo)
       if (mode !== undefined && !REMOTE_COMMANDS.has(command.name)) {
         throw new CliError(`${command.name} needs a local database; --api is a remote connection without one.`)

@@ -41,6 +41,7 @@ import type {
   InternalTransferQuery,
   JournalEntry,
   JournalPeriod,
+  JournalPeriodAction,
   JournalQuery,
   Memo,
   MigratableStore,
@@ -578,6 +579,7 @@ class MysqlReader implements StoreReader {
       .add((p) => (desc ? `seq < ${p}` : `seq > ${p}`), q.afterSeq)
       .add((p) => `effective_at >= ${p}`, q.effectiveFrom)
       .add((p) => `effective_at < ${p}`, q.effectiveBefore)
+      .add((p) => `posted_at < ${p}`, q.postedBefore)
       .add(
         (p) => `EXISTS (SELECT 1 FROM ${this.s}.journal_lines l WHERE l.entry_id = ${this.s}.journal_entries.id AND l.account = ${p})`,
         q.account,
@@ -721,6 +723,32 @@ class MysqlReader implements StoreReader {
       note: row.note,
       closedAt: row.created_at,
     })
+  }
+
+  async listJournalPeriodHistory(tenantId: string): Promise<JournalPeriodAction[]> {
+    const rows = await this.run<{
+      action: 'close' | 'reopen'
+      closed_through: Date | null
+      note: string | null
+      reason: string | null
+      accepted_open: string | null
+      blocker_counts: string | null
+      created_at: Date
+    }>(
+      `SELECT action, closed_through, note, reason, accepted_open, blocker_counts, created_at
+         FROM ${this.s}.journal_period_actions WHERE tenant_id = ? ORDER BY seq`,
+      [tenantId],
+    )
+    return rows.map((row) => ({
+      tenantId,
+      action: row.action,
+      through: row.closed_through,
+      note: row.note,
+      reason: row.reason,
+      acceptedOpen: row.accepted_open,
+      blockerCounts: periodBlockerCounts(row.blocker_counts),
+      at: row.created_at,
+    }))
   }
 
   async listRefundLinks(q: RefundQuery): Promise<RefundLink[]> {
@@ -884,6 +912,21 @@ const toApiKey = (r: ApiKeyDbRow): ApiKeyRow => ({
   lastUsedAt: r.last_used_at,
 })
 const toWatched = (r: WatchedDbRow): WatchedAccountRow => ({ tenantId: r.tenant_id, account: r.account, source: r.source, addedAt: r.added_at })
+
+/** Blocker counts are stored as JSON text: keep non-negative integers only. */
+function periodBlockerCounts(raw: unknown): Readonly<Record<string, number>> {
+  if (typeof raw !== 'string' || raw.trim() === '') return {}
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+    const out: Record<string, number> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'number' && Number.isInteger(value) && value >= 0) out[key] = value
+    }
+    return out
+  } catch { return {} }
+}
+
 const toSyncState = (r: SyncDbRow): SyncStateRow => ({
   tenantId: r.tenant_id,
   network: r.network,
@@ -958,13 +1001,19 @@ class MysqlTx extends MysqlReader implements StoreTx {
     return this.getJournalPeriod(tenantId)
   }
 
-  async closeJournalPeriod(tenantId: string, through: Date, note: string | null): Promise<void> {
-    checkJournalPeriodClose(tenantId, through, note)
-    await this.lockJournalPeriod(tenantId)
+  async closeJournalPeriod(
+    tenantId: string,
+    through: Date,
+    note: string | null,
+    acceptedOpen?: string | null,
+    blockerCounts?: Readonly<Record<string, number>>,
+  ): Promise<void> {
+    const current = await this.lockJournalPeriod(tenantId)
+    checkJournalPeriodClose(tenantId, through, note, current?.through ?? null, acceptedOpen ?? null)
     await this.run(
-      `INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, created_at)
-       VALUES (?, 'close', ?, ?, NULL, ?)`,
-      [tenantId, through, note, this.now()],
+      `INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, accepted_open, blocker_counts, created_at)
+       VALUES (?, 'close', ?, ?, NULL, ?, ?, ?)`,
+      [tenantId, through, note, acceptedOpen ?? null, JSON.stringify(blockerCounts ?? {}), this.now()],
     )
   }
 
@@ -972,8 +1021,8 @@ class MysqlTx extends MysqlReader implements StoreTx {
     const period = await this.lockJournalPeriod(tenantId)
     checkJournalPeriodReopen(tenantId, reason, period !== null)
     await this.run(
-      `INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, created_at)
-       VALUES (?, 'reopen', NULL, NULL, ?, ?)`,
+      `INSERT INTO ${this.s}.journal_period_actions (tenant_id, action, closed_through, note, reason, accepted_open, blocker_counts, created_at)
+       VALUES (?, 'reopen', NULL, NULL, ?, NULL, '{}', ?)`,
       [tenantId, reason, this.now()],
     )
   }
@@ -2511,8 +2560,8 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
             await exec(`INSERT INTO ${this.s}.journal_entries (id, tenant_id, movement_id, posting_no, kind, effective_at, posted_at, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [
               rec.data.id, tenantId, rec.data.movementId, rec.data.postingNo, rec.data.kind, rec.data.effectiveAt, rec.data.postedAt, rec.data.description,
             ])
-            const rows = await exec<{ seq: number }>(`SELECT seq FROM ${this.s}.journal_entries WHERE id = ?`, [rec.data.id])
-            journalSeqMap.set(rec.data.seq, Number(rows[0]!.seq))
+            const seqRowsJ = await exec(`SELECT seq FROM ${this.s}.journal_entries WHERE id = ?`, [rec.data.id])
+            journalSeqMap.set(rec.data.seq, Number(((seqRowsJ[0] as unknown) as { seq: number }).seq))
             for (let idx = 0; idx < rec.data.lines.length; idx++) {
               const line = rec.data.lines[idx]!
               await exec(`INSERT INTO ${this.s}.journal_lines (entry_id, line_no, tenant_id, account, entity_id, role, side, asset, decimals, amount, expectation_id, exception_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
@@ -2533,8 +2582,8 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
             await exec(`INSERT INTO ${this.s}.events (id, tenant_id, type, subject_id, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)`, [
               rec.data.id, tenantId, rec.data.type, rec.data.subjectId, JSON.stringify(rec.data.payload), rec.data.createdAt,
             ])
-            const rows = await exec<{ seq: number }>(`SELECT seq FROM ${this.s}.events WHERE id = ?`, [rec.data.id])
-            eventSeqMap.set(rec.data.seq, Number(rows[0]!.seq))
+            const seqRowsE = await exec(`SELECT seq FROM ${this.s}.events WHERE id = ?`, [rec.data.id])
+            eventSeqMap.set(rec.data.seq, Number(((seqRowsE[0] as unknown) as { seq: number }).seq))
             break
           }
           case 'event_prune_state':

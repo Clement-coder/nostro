@@ -52,6 +52,7 @@ import type {
 import {
   assertValidNewJournalEntry,
   assertValidNewAccountEntity,
+  ValidationError,
   assertValidNewAccountOpening,
   assertValidNewEntity,
   assertValidNewInternalTransferLink,
@@ -59,7 +60,6 @@ import {
   assertValidNewException,
   assertValidNewExpectation,
   assertValidNewMovement,
-  ValidationError,
 } from '../model/index.js'
 import type {
   AccountOpeningQuery,
@@ -76,6 +76,7 @@ import type {
   InsertMovementsResult,
   JournalQuery,
   JournalPeriod,
+  JournalPeriodAction,
   MovementConflict,
   MovementQuery,
   Resolution,
@@ -179,12 +180,16 @@ interface State {
   readonly journalByMovement: Map<string, readonly string[]>
   readonly refunds: Map<string, RefundLink>
   readonly valuations: Map<string, MovementValuation>
+  /** Tenant id → whether accrual posting is on. */
+  readonly accrualModes: Map<string, boolean>
   periodActions: readonly {
     readonly tenantId: string
     readonly action: 'close' | 'reopen'
     readonly through: Date | null
     readonly note: string | null
     readonly reason: string | null
+    readonly acceptedOpen: string | null
+    readonly blockerCounts: Readonly<Record<string, number>>
     readonly at: Date
   }[]
 }
@@ -224,6 +229,7 @@ function emptyState(): State {
     periodActions: [],
     refunds: new Map(),
     valuations: new Map(),
+    accrualModes: new Map(),
   }
 }
 
@@ -263,6 +269,7 @@ function cloneState(s: State): State {
     periodActions: [...s.periodActions],
     refunds: new Map(s.refunds),
     valuations: new Map(s.valuations),
+    accrualModes: new Map(s.accrualModes),
   }
 }
 
@@ -332,7 +339,7 @@ abstract class MemoryReader implements StoreReader {
       (q.movementIds === undefined || q.movementIds.includes(link.creditMovementId) || q.movementIds.includes(link.refundMovementId)))
   }
 
-  async accrualGetMode(_tenantId: string): Promise<boolean> { this.check(); return false }
+  async accrualGetMode(tenantId: string): Promise<boolean> { this.check(); return this.snapshot().accrualModes.get(tenantId) === true }
 
   async getMovement(tenantId: string, id: string): Promise<Movement | null> {
     this.check()
@@ -670,6 +677,7 @@ abstract class MemoryReader implements StoreReader {
       if (q.afterSeq !== undefined && (desc ? e.seq >= q.afterSeq : e.seq <= q.afterSeq)) continue
       if (q.effectiveFrom !== undefined && e.effectiveAt.getTime() < q.effectiveFrom.getTime()) continue
       if (q.effectiveBefore !== undefined && e.effectiveAt.getTime() >= q.effectiveBefore.getTime()) continue
+      if (q.postedBefore !== undefined && e.postedAt.getTime() >= q.postedBefore.getTime()) continue
       if (q.account !== undefined && !e.lines.some((l) => l.account === q.account)) continue
       if (q.entityId !== undefined && !e.lines.some((l) => l.entityId === q.entityId)) continue
       out.push(e)
@@ -740,6 +748,24 @@ abstract class MemoryReader implements StoreReader {
         : null
     }
     return null
+  }
+
+  async listJournalPeriodHistory(tenantId: string): Promise<JournalPeriodAction[]> {
+    this.check()
+    return this.snapshot().periodActions
+      .filter((action) => action.tenantId === tenantId)
+      .map((action) =>
+        Object.freeze({
+          tenantId: action.tenantId,
+          action: action.action,
+          through: action.through === null ? null : copyDate(action.through),
+          note: action.note,
+          reason: action.reason,
+          acceptedOpen: action.acceptedOpen,
+          blockerCounts: { ...action.blockerCounts },
+          at: copyDate(action.at),
+        }),
+      )
   }
 
   async getValuation(tenantId: string, movementId: string): Promise<MovementValuation | null> {
@@ -831,13 +857,28 @@ class MemoryTx extends MemoryReader implements StoreTx {
     return this.getJournalPeriod(tenantId)
   }
 
-  async closeJournalPeriod(tenantId: string, through: Date, note: string | null): Promise<void> {
+  async closeJournalPeriod(
+    tenantId: string,
+    through: Date,
+    note: string | null,
+    acceptedOpen?: string | null,
+    blockerCounts?: Readonly<Record<string, number>>,
+  ): Promise<void> {
     this.check()
-    checkJournalPeriodClose(tenantId, through, note)
-    await this.lockJournalPeriod(tenantId)
+    const current = await this.lockJournalPeriod(tenantId)
+    checkJournalPeriodClose(tenantId, through, note, current?.through ?? null, acceptedOpen ?? null)
     this.draft.periodActions = [
       ...this.draft.periodActions,
-      Object.freeze({ tenantId, action: 'close', through: copyDate(through), note, reason: null, at: this.now() }),
+      Object.freeze({
+        tenantId,
+        action: 'close' as const,
+        through: copyDate(through),
+        note,
+        reason: null,
+        acceptedOpen: acceptedOpen ?? null,
+        blockerCounts: { ...(blockerCounts ?? {}) },
+        at: this.now(),
+      }),
     ]
   }
 
@@ -847,7 +888,16 @@ class MemoryTx extends MemoryReader implements StoreTx {
     checkJournalPeriodReopen(tenantId, reason, period !== null)
     this.draft.periodActions = [
       ...this.draft.periodActions,
-      Object.freeze({ tenantId, action: 'reopen', through: null, note: null, reason, at: this.now() }),
+      Object.freeze({
+        tenantId,
+        action: 'reopen' as const,
+        through: null,
+        note: null,
+        reason,
+        acceptedOpen: null,
+        blockerCounts: {},
+        at: this.now(),
+      }),
     ]
   }
 
@@ -1759,7 +1809,7 @@ export class MemoryStore extends MemoryReader implements LoadableStore, TenantAd
           case 'journal_period':
             draft.periodActions = [
               ...draft.periodActions,
-              Object.freeze({ tenantId, action: 'close', through: copyDate(rec.data.through), note: rec.data.note, reason: null, at: copyDate(rec.data.closedAt) }),
+              Object.freeze({ tenantId, action: 'close' as const, through: copyDate(rec.data.through), note: rec.data.note, reason: null, acceptedOpen: null, blockerCounts: Object.freeze({}), at: copyDate(rec.data.closedAt) }),
             ]
             break
           case 'journal_entry': {

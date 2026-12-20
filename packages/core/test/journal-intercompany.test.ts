@@ -206,7 +206,7 @@ describe('intercompany report', () => {
     const pair = legs(A, B, usdc('7'), { occurredAt: early })
     pair[1] = { ...pair[1]!, occurredAt: late }
     await ingest(store, pair)
-    await closePeriod({ store, tenantId: T, through: new Date('2026-10-10T00:00:00Z'), note: 'October reported' })
+    await closePeriod({ store, tenantId: T, through: new Date('2026-10-10T00:00:00Z'), note: 'October reported', acceptOpen: 'the second leg is still pending' })
     await reconcile({ store, tenantId: T })
     // Both legs exist; the payer's was moved past the close, the recipient's keeps its own later date.
     const due = await dueLines(store)

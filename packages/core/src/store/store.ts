@@ -191,6 +191,27 @@ export interface JournalPeriod {
   readonly closedAt: Date
 }
 
+/**
+ * One action from the append-only period history: a close or a reopen, as it
+ * was recorded. Closes may carry a note and, when blockers were accepted, the
+ * acceptance reason and the blocker counts the close ran with.
+ */
+export interface JournalPeriodAction {
+  readonly tenantId: string
+  readonly action: 'close' | 'reopen'
+  /** The close's inclusive upper bound; `null` for a reopen. */
+  readonly through: Date | null
+  /** A free-text close note; `null` when absent. */
+  readonly note: string | null
+  /** A reopen's reason; `null` for closes. */
+  readonly reason: string | null
+  /** Why blockers were accepted at close time; `null` when the close ran clean or pre-dates this field. */
+  readonly acceptedOpen: string | null
+  /** Blocker counts recorded with the close; empty for clean closes and reopens. */
+  readonly blockerCounts: Readonly<Record<string, number>>
+  readonly at: Date
+}
+
 /** An immutable return of money to its original credit, in that credit's asset. */
 export interface RefundLink {
   readonly id: string
@@ -354,6 +375,8 @@ export interface StoreReader extends JournalReader {
   getException(tenantId: string, id: string): Promise<ExceptionRecord | null>
   listExceptions(query: ExceptionQuery): Promise<ExceptionRecord[]>
   getJournalPeriod(tenantId: string): Promise<JournalPeriod | null>
+  /** Every close and reopen this tenant has recorded, oldest first, from the append-only history. */
+  listJournalPeriodHistory(tenantId: string): Promise<JournalPeriodAction[]>
   getCursor(key: CursorKey): Promise<string | null>
   /** The event log, in `seq` order. Events are written by the store itself; see `events.ts`. */
   listEvents(query: EventQuery): Promise<OutboxEvent[]>
@@ -397,8 +420,20 @@ export interface StoreTx extends StoreReader, JournalTx {
   postAccrualExpectation(expectationId: string, tenantId: string, direction: Direction, amount: Money, reference: string): Promise<void>
   /** Lock the tenant's close state until this transaction ends, then return it. */
   lockJournalPeriod(tenantId: string): Promise<JournalPeriod | null>
-  /** Append a close action. The implementation acquires the tenant period lock. */
-  closeJournalPeriod(tenantId: string, through: Date, note: string | null): Promise<void>
+  /**
+   * Append a close action. The implementation acquires the tenant period lock.
+   * Refuses `journal_period_backwards` when a close is already active at or
+   * past `through`: reopen, which asks for a reason, is the way back.
+   * `acceptedOpen` records why blockers were accepted, with their counts in
+   * `blockerCounts`.
+   */
+  closeJournalPeriod(
+    tenantId: string,
+    through: Date,
+    note: string | null,
+    acceptedOpen?: string | null,
+    blockerCounts?: Readonly<Record<string, number>>,
+  ): Promise<void>
   /** Append a reopen action. The implementation acquires the tenant period lock. */
   reopenJournalPeriod(tenantId: string, reason: string): Promise<void>
 
@@ -512,6 +547,13 @@ export interface JournalQuery {
   readonly effectiveFrom?: Date
   /** Effective strictly before this instant. */
   readonly effectiveBefore?: Date
+  /**
+   * Posted strictly before this instant (filters by `postedAt`).
+   * Use this to reproduce a report as it was first seen: pass `knownAt + 1ms`
+   * so that only entries the system had already written at `knownAt` are
+   * included, regardless of when their effective date falls.
+   */
+  readonly postedBefore?: Date
   readonly limit?: number
 }
 
@@ -639,6 +681,8 @@ export type ConstraintName =
   | 'journal_asset'
   | 'journal_period_closed'
   | 'journal_period_not_closed'
+  | 'journal_period_backwards'
+  | 'journal_period_has_blockers'
   | 'journal_cash_without_movement'
   | 'api_key_digest_unique'
 
