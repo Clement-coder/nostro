@@ -7,7 +7,7 @@
  * secure contexts (HTTPS, localhost), so a plain-HTTP browser page cannot
  * verify a signature.
  */
-import { parseSignature, type VerifyOptions } from './parse.js'
+import { parseSignatures, type VerifyOptions } from './parse.js'
 
 export type { VerifyOptions } from './parse.js'
 
@@ -43,8 +43,15 @@ export async function verifyWebhook(options: VerifyOptions): Promise<boolean> {
   const crypto = (globalThis as unknown as { crypto?: WebCrypto }).crypto
   if (crypto?.subtle === undefined) return false
   const now = Math.floor((options.now ?? (() => new Date()))().getTime() / 1000)
-  const signature = parseSignature(header, now, options.toleranceSeconds ?? 300)
+  const signature = parseSignatures(header, now, options.toleranceSeconds ?? 300)
   if (signature === null) return false
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify'])
-  return crypto.subtle.verify('HMAC', key, hexToBytes(signature.v1), new TextEncoder().encode(`${signature.t}.${body}`))
+  const data = new TextEncoder().encode(`${signature.t}.${body}`)
+  let ok = false
+  for (const candidate of new Set([secret, ...(options.secrets ?? [])])) {
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(candidate), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify'])
+    for (const given of signature.v1) {
+      if (await crypto.subtle.verify('HMAC', key, hexToBytes(given), data)) ok = true
+    }
+  }
+  return ok
 }

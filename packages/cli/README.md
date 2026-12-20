@@ -12,7 +12,7 @@ npm install -g @nostro-labs/cli
 nostro migrate                                       # create ./nostro.db
 nostro migrate --db mysql://localhost/nostro         # or a MySQL 8 database named in the URL
 nostro sync --account G...                           # ingest every effect and fee Horizon keeps
-nostro reingest --account G... --from 50000000 --to 50001000 --json # compare or backfill a ledger range
+nostro sync --account G... --rpc https://soroban-testnet.stellar.org --token C...:7
 nostro expect INV-1042 --account G... --amount 25    # record what you are owed
 nostro reconcile                                     # decide every pending movement, and post it
 nostro exceptions                                    # what needs a person, and why
@@ -25,8 +25,7 @@ nostro export --output journal.csv                   # the journal, a row per li
 |---|---|
 | `config` | Prints every resolved setting and its source (flag, environment, profile or default), in text or `--json`. |
 | `migrate` | Creates the database, or applies the migrations it is missing. The only command that changes the schema; every other one refuses a database that is not exactly at the version it expects. |
-| `sync` | Ingests effects and fees for each `--account`, until caught up (or one round with `--once`). |
-| `reingest` | Compares both Horizon feeds with stored movements over an inclusive ledger range; `--apply` backfills missing rows and opens exceptions for changed facts without moving the sync cursor. Dry runs are read-only; `--json` reports each outcome and unchecked range. |
+| `sync` | Ingests effects and fees for each `--account`, plus SEP-41 token events when `--rpc` and `--token` are given, until caught up (or one round with `--once`). |
 | `expect` | Records an expectation: a reference, an account, an amount, and optionally a muxed id, a memo, payers, due and expiry dates. Never rounds an amount. |
 | `import` | Records many expectations from a CSV or JSON Lines file, all or nothing, with `--dry-run` to check first. Re-running is safe. See [Importing expectations](#importing-expectations). |
 | `expectations` | Lists expectations with what has been allocated to each. |
@@ -36,9 +35,32 @@ nostro export --output journal.csv                   # the journal, a row per li
 | `resolve` | Answers an exception: `--apply <reference[=amount]>` (this payment was for that invoice), `--ignore` (not something to reconcile) or `--close`, with a required `--note`. Moves the movement, its exceptions and the journal together. |
 | `post` | Posts to the journal any decision it does not reflect yet, such as one made outside `reconcile`. Idempotent. |
 | `doctor` | Checks invariants I1 and I3 over every record, and with `--attest` I2: each account's recorded movements against its on-chain balance in every asset. Exits 1 if any does not hold. |
-| `export` | Writes the journal as CSV (RFC 4180) or, with `movements`, `expectations`, `exceptions` or `allocations`, those records as CSV. Supports a date range; to stdout, or to `--output`, which it will not overwrite without `--force` and never leaves half-written. |
+| `export` | Writes the journal as CSV (RFC 4180), OFX 2.2, QuickBooks, Xero or Beancount, or, with `movements`, `expectations`, `exceptions` or `allocations`, those records as CSV. Supports a date range; to stdout, or to `--output`, which it will not overwrite without `--force` and never leaves half-written. See [Journal exports](#journal-exports). |
 | `keys` | Creates (`keys create --tenant <id> --label <text> --scopes <list>`, printing the key once), lists (`keys list`, never keys) and revokes (`keys revoke <id>`) the API keys `serve` accepts from the store. A revoked key is refused on its next request, with no restart. |
 | `serve` | Runs the HTTP API ([@nostro-labs/server](../server/README.md)). With `--account`s to watch, syncs and reconciles them every `--interval` seconds; with `--webhook-url`, delivers each decision there, signed ([docs/webhooks.md](../../docs/webhooks.md)). Stops cleanly on Ctrl-C or SIGTERM. |
+
+### Journal exports
+
+```sh
+# QuickBooks Online and Xero: one asset per file, rounded to 2 decimals (--decimals to change)
+nostro export --format quickbooks --asset USDC:GA5Z... --account-map qb.json --output qb.csv
+nostro export --format xero --asset native --account-map xero.json --output xero.csv
+# OFX 2.2 bank statement for one wallet and asset
+nostro export --format ofx --account G... --asset USDC:GA5Z... --currency USD \
+  --from 2026-10-01 --to 2026-11-01 --output wallet.ofx
+# Numbered batches to a destination: each entry is exported exactly once
+nostro export --destination books --format beancount --commodity-map assets.json --output batch.beancount
+nostro export --batches --destination books --json      # list them, with line counts, totals and SHA-256
+nostro export --destination books --batch 3 --commodity-map assets.json --output batch-3.beancount
+```
+
+A QuickBooks or Xero export larger than one import file (998 rows for QuickBooks, 300 lines for
+Xero) is split into `qb-1.csv`, `qb-2.csv` and so on, never cutting an entry in two; all files are
+written or none. To stdout, an export that needs more than one file is refused. The account map
+needs only the accounts in the output, and `equity:rounding` if rounding used it. `--destination`
+refuses `--from` and `--to`; its format and `--entity` are fixed by its first batch. `--batch <n>`
+writes a batch again, and exits 1 if it no longer matches the checksum first recorded. Details in
+[docs/journal.md](../../docs/journal.md#export).
 
 ### Record CSV exports
 
@@ -92,6 +114,8 @@ rest. Options can also come from the environment:
 | `NOSTRO_ACCOUNTS` | `--account`, comma or space separated |
 | `NOSTRO_NETWORK` | `--network` (`testnet`, the default, or `public`) |
 | `NOSTRO_HORIZON_URL` | `--horizon` |
+| `NOSTRO_RPC_URL` | `--rpc`, the Stellar RPC endpoint for token events |
+| `NOSTRO_TOKENS` | `--token`, comma or space separated `C...:<decimals>` entries |
 | `NOSTRO_PG_SCHEMA` | the PostgreSQL schema to use (default `nostro`) |
 | `NOSTRO_API_KEYS` | `serve`: `tenant:key` pairs, comma separated |
 | `NOSTRO_WEBHOOK_URL` | `serve`: `--webhook-url` |
