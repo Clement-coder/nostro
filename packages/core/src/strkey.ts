@@ -120,6 +120,32 @@ export function parseMuxedAddress(m: string): { account: string; id: bigint } {
   return { account, id }
 }
 
+/** Encode a 32-byte ed25519 public key as a G... account id (for RPC ScVal addresses). */
+export function encodeAccountId(payload: Uint8Array): string {
+  if (payload.length !== 32) throw new Error('an account id is 32 bytes')
+  return encodeStrkey(VERSION_G, payload)
+}
+
+/** Encode a 32-byte contract hash as a C... contract id (for RPC ScVal addresses). */
+export function encodeContractId(payload: Uint8Array): string {
+  if (payload.length !== 32) throw new Error('a contract id is 32 bytes')
+  return encodeStrkey(VERSION_C, payload)
+}
+
+/** Encode a muxed account (32-byte ed25519 key plus uint64 id) as an M... address. */
+export function encodeMuxedId(payload: Uint8Array, id: bigint): string {
+  if (payload.length !== 32) throw new Error('a muxed account key is 32 bytes')
+  if (id < 0n || id > UINT64_MAX) throw new Error('id must be a bigint in the uint64 range')
+  const bytes = new Uint8Array(40)
+  bytes.set(payload)
+  let v = id
+  for (let i = 39; i >= 32; i--) {
+    bytes[i] = Number(v & 0xffn)
+    v >>= 8n
+  }
+  return encodeStrkey(VERSION_M, bytes)
+}
+
 export function isValidAccountId(value: string): boolean {
   if (typeof value !== 'string') return false
   return (

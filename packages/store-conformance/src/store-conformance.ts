@@ -20,6 +20,7 @@ import type {
   StoreTx,
 } from '@nostro-labs/nostro'
 import { describeJournalConformance } from './journal-conformance.js'
+import { describeDumpLoadConformance } from './dump-conformance.js'
 import {
   ConsumerPositionConflict,
   ConstraintError,
@@ -87,6 +88,7 @@ export function describeStoreConformance(
   assertContractVersion(options.contractVersion)
   describeRefundConformance(name, makeStore, options)
   describeJournalConformance(name, makeStore, options)
+  describeDumpLoadConformance(name, makeStore, options)
   describe(`Store conformance: ${name}`, () => {
     let store: Store
 
@@ -263,6 +265,51 @@ export function describeStoreConformance(
           limit: 2,
         })
         expect(combined2.map((m) => m.id)).toEqual([m4.id])
+      })
+
+      it('preserves event order, intra-batch duplicates, and multi-tenant batches in insertMovements and insertExpectations', async () => {
+        const mA1 = movement({ tenantId: T, externalId: 'batch-1' })
+        const mB1 = movement({ tenantId: T2, externalId: 'batch-b1' })
+        const mA2 = movement({ tenantId: T, externalId: 'batch-2' })
+        if (options.singleTenantWrites === true) {
+          // A batch spanning tenants is refused whole; each tenant's batch keeps its order and duplicates.
+          await expect(store.transaction((tx) => tx.insertMovements([mA1, mB1, mA1, mA2]))).rejects.toThrow(/exactly one tenant/)
+          expect(await store.listMovements({ tenantId: T })).toEqual([])
+          expect(await store.listMovements({ tenantId: T2 })).toEqual([])
+          const res = await store.transaction((tx) => tx.insertMovements([mA1, mA1, mA2]))
+          expect(res.inserted.map((m) => m.externalId)).toEqual(['batch-1', 'batch-2'])
+          expect(res.duplicates.map((m) => m.externalId)).toEqual(['batch-1'])
+          expect((await store.listEvents({ tenantId: T })).map((e) => e.subjectId)).toEqual(res.inserted.map((m) => m.id))
+        } else {
+          // Duplicate of mA1 inside the same batch + second tenant + second movement for T
+          const res = await store.transaction((tx) => tx.insertMovements([mA1, mB1, mA1, mA2]))
+          expect(res.inserted.map((m) => m.externalId)).toEqual(['batch-1', 'batch-b1', 'batch-2'])
+          expect(res.duplicates.map((m) => m.externalId)).toEqual(['batch-1'])
+          expect(res.conflicts).toEqual([])
+
+          const eventsT = await store.listEvents({ tenantId: T })
+          const eventsT2 = await store.listEvents({ tenantId: T2 })
+          expect(eventsT.map((e) => e.subjectId)).toEqual([res.inserted[0]!.id, res.inserted[2]!.id])
+          expect(eventsT2.map((e) => e.subjectId)).toEqual([res.inserted[1]!.id])
+        }
+
+        // insertExpectations: batch insert + validation error naming the failing index
+        const exps = await store.transaction((tx) =>
+          tx.insertExpectations([
+            { tenantId: T, reference: 'BATCH-1', account: ACCOUNT, amount: usdc('10') },
+            { tenantId: T, reference: 'BATCH-2', account: ACCOUNT, amount: usdc('20') },
+          ]),
+        )
+        expect(exps.map((e) => e.reference)).toEqual(['BATCH-1', 'BATCH-2'])
+        await expect(
+          store.transaction((tx) =>
+            tx.insertExpectations([
+              { tenantId: T, reference: 'BATCH-OK', account: ACCOUNT, amount: usdc('10') },
+              { tenantId: T, reference: '', account: ACCOUNT, amount: usdc('10') },
+            ]),
+          ),
+        ).rejects.toThrow(/index 1/)
+        expect(await store.getExpectationByReference(T, 'BATCH-OK')).toBeNull()
       })
     })
 
@@ -619,6 +666,25 @@ export function describeStoreConformance(
         const statuses = await Promise.all(invoices.map((i) => store.getExpectation(T, i.id)))
         expect(statuses.map((s) => s!.status)).toEqual(['settled', 'settled', 'settled'])
         expect(await store.listAllocations({ tenantId: T, movementId: wire.id })).toHaveLength(3)
+      })
+
+      it('sums allocated raw amounts per expectation via sumAllocations', async () => {
+        const e1 = await expect10()
+        const e2 = await expect10()
+        const e3 = await expect10()
+        // m1 pays 3 to e1 and 2 to e2, so it is a 5 movement; m2 pays 4 more to e1.
+        const m1 = await record({ amount: usdc('5') })
+        const m2 = await record({ amount: usdc('4') })
+        await alloc(m1.id, e1.id, usdc('3'))
+        await alloc(m2.id, e1.id, usdc('4'))
+        await alloc(m1.id, e2.id, usdc('2'))
+
+        const sums = await store.sumAllocations({ tenantId: T, expectationIds: [e1.id, e2.id, e3.id] })
+        expect(sums.get(e1.id)).toBe(usdc('7').raw)
+        expect(sums.get(e2.id)).toBe(usdc('2').raw)
+        expect(sums.has(e3.id)).toBe(false)
+        expect(await store.sumAllocations({ tenantId: T2, expectationIds: [e1.id] })).toEqual(new Map())
+        expect(await store.sumAllocations({ tenantId: T, expectationIds: [] })).toEqual(new Map())
       })
 
       it('refuses to over-allocate a movement', async () => {
