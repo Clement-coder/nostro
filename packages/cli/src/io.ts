@@ -18,7 +18,7 @@ export interface Io {
   readonly env: Readonly<Record<string, string | undefined>>
   /** Relative database paths and output files resolve against this. */
   readonly cwd: string
-  /** Used for every Horizon request. Defaults to the global `fetch`. */
+  /** Used for every Horizon and RPC request. Defaults to the global `fetch`. */
   readonly fetch?: typeof globalThis.fetch
   /** Ends a long-running command, such as `serve`, cleanly. `bin.ts` fires it on SIGINT and SIGTERM. */
   readonly signal?: AbortSignal

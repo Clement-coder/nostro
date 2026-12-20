@@ -1,8 +1,9 @@
-import { HorizonClient, HorizonEffectsSource, HorizonFeesSource } from '@nostro-labs/nostro'
+import { HorizonClient, HorizonEffectsSource, HorizonFeesSource, RpcTokenEventsSource, StellarRpcClient } from '@nostro-labs/nostro'
 import type { HorizonRateLimit, MigratableStore, MovementSource } from '@nostro-labs/nostro'
 import type { Args, Network, OptionSpec } from './args.js'
-import { database } from './args.js'
+import { database, rpcTokens, rpcUrl } from './args.js'
 import type { Io } from './io.js'
+import { write } from './io.js'
 import { assertCurrent, openStore } from './store.js'
 
 export interface Command {
@@ -27,6 +28,9 @@ export const NETWORK_HELP = `  --account <G...>    An account to work on; repeat
   --network <name>    testnet, public, or another label with --horizon (env NOSTRO_NETWORK; default testnet)
   --horizon <url>     The Horizon to read (env NOSTRO_HORIZON_URL; default: the network's public one)`
 
+export const RPC_HELP = `  --rpc <url>         Stellar RPC URL for token events (env NOSTRO_RPC_URL; default: none)
+  --token <id>        Token to track; format: contract_id:decimals (repeat for more; env NOSTRO_TOKENS)`
+
 export const RATE_LIMIT_HELP = `  --rate-limit <n>    Pace Horizon at n requests/second with a shared token bucket (off by default)
   --burst <n>         Requests allowed at once before pacing starts (default 1; needs --rate-limit)`
 
@@ -50,12 +54,36 @@ export function horizonClient(network: Network, io: Io, limit?: HorizonRateLimit
 }
 
 /**
- * Both Horizon sources. Fees are not effects, so an account's movements are
- * only complete, and its balance only attests, with both.
+ * Horizon sources for account movements and fees, plus the RPC token source when
+ * tokens and an RPC endpoint are configured. The RPC source is reusable across
+ * accounts (the account comes from each pull request), so it is safe to share.
  */
-export function movementSources(client: HorizonClient, network: Network): MovementSource[] {
-  return [
+export function movementSources(
+  client: HorizonClient,
+  network: Network,
+  args?: Args,
+  io?: Io,
+): MovementSource[] {
+  const sources: MovementSource[] = [
     new HorizonEffectsSource({ client, network: network.name }),
     new HorizonFeesSource({ client, network: network.name }),
   ]
+  if (!args || !io) return sources
+
+  const url = rpcUrl(args, io)
+  const tokens = rpcTokens(args, io)
+  if (!url || tokens.length === 0) return sources
+
+  sources.push(
+    new RpcTokenEventsSource({
+      client: new StellarRpcClient({
+        url,
+        ...(io.fetch === undefined ? {} : { fetch: io.fetch }),
+      }),
+      tokens,
+      network: network.name,
+      onWarning: (message) => void write(io.stderr, `warning: ${message}\n`),
+    }),
+  )
+  return sources
 }

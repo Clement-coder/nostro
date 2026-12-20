@@ -15,8 +15,9 @@ Closes #
 
 ## Checklist
 
-- [ ] `pnpm typecheck && pnpm build && pnpm test` pass locally
-- [ ] No floats for money; assets compared on `CODE:ISSUER`
+- [ ] `pnpm typecheck && pnpm lint && pnpm build && pnpm test` pass locally
+- [ ] No floats for money (`nostro/no-number-money`); assets compared on `CODE:ISSUER` (`nostro/no-asset-code-comparison`); no number-typed amount fields (`nostro/no-amount-number-field`)
+- [ ] Any lint disable has a reason after `--` and is limited to the line that needs it
 - [ ] Fixtures added for behaviour changes
 - [ ] Docs updated where relevant
 - [ ] Signed off (`git commit -s`)
