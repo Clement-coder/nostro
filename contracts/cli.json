@@ -692,6 +692,9 @@
           "short": "h",
           "type": "boolean"
         },
+        "in-reporting-currency": {
+          "type": "boolean"
+        },
         "include-memo": {
           "type": "boolean"
         },
@@ -702,6 +705,10 @@
           "type": "string"
         },
         "output": {
+          "type": "string"
+        },
+        "price": {
+          "multiple": true,
           "type": "string"
         },
         "profile": {

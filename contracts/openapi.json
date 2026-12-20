@@ -7807,6 +7807,14 @@
                 "minLength": 1,
                 "type": "string"
               }
+            },
+            {
+              "in": "query",
+              "name": "inReportingCurrency",
+              "required": false,
+              "schema": {
+                "type": "boolean"
+              }
             }
           ],
           "responses": {

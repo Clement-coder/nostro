@@ -1388,6 +1388,13 @@
               },
               {
                 "kind": [
+                  "function"
+                ],
+                "name": "computeLineReportingAmounts",
+                "type": "(entry: JournalEntry, options: LedgerExportOptions, valuation: MovementValuation | null) => LineReportingAmount[] | null"
+              },
+              {
+                "kind": [
                   "class"
                 ],
                 "name": "ConstraintError",
@@ -2253,6 +2260,13 @@
               },
               {
                 "kind": [
+                  "function"
+                ],
+                "name": "formatReportingAmount",
+                "type": "(raw: bigint, decimals: number) => string"
+              },
+              {
+                "kind": [
                   "variable",
                   "variable"
                 ],
@@ -2685,7 +2699,15 @@
                   "variable"
                 ],
                 "name": "JOURNAL_CSV_COLUMNS",
-                "type": "readonly [\"entry_id\", \"seq\", \"kind\", \"posted_at\", \"effective_at\", \"description\", \"line_no\", \"account\", \"entity\", \"role\", \"asset\", \"debit\", \"credit\", \"movement_id\", \"tx_hash\", \"expectation_reference\", \"exception_id\", \"exception_code\", \"value\"]"
+                "type": "readonly [\"entry_id\", \"seq\", \"kind\", \"posted_at\", \"effective_at\", \"description\", \"line_no\", \"account\", \"entity\", \"role\", \"asset\", \"debit\", \"credit\", \"movement_id\", \"tx_hash\", \"expectation_reference\", \"exception_id\", \"exception_code\", \"value\", \"value_asset\"]"
+              },
+              {
+                "kind": [
+                  "variable",
+                  "variable"
+                ],
+                "name": "JOURNAL_CSV_REPORTING_COLUMNS",
+                "type": "readonly [\"reporting_asset\", \"reporting_debit\", \"reporting_credit\", \"price\", \"price_source\"]"
               },
               {
                 "kind": [
@@ -2741,7 +2763,7 @@
                 "type": "(value: string | number | bigint | null, text?: boolean) => string"
               },
               {
-                "declaration": "export interface JournalCsvOptions { readonly store: Store; readonly tenantId: string; /** Export only lines belonging to this entity. */ readonly entityId?: string; /** Entries effective on or after this instant. */ readonly from?: Date; /** Entries effective strictly before this instant. */ readonly to?: Date; /** Entries read per page. Default 500. */ readonly pageSize?: number; /** Internal upper bound used to keep a multi-pass export on one journal snapshot. */ readonly throughSeq?: number; /** Export entries with a journal sequence greater than this. */ readonly afterSeq?: number; /** Target decimal places for exact, balanced rounding. Omit for unchanged output. */ readonly decimals?: number; /** Metadata keys to read as dimensions. Each key becomes a column named after it. */ readonly dimensions?: readonly string[]; }",
+                "declaration": "export interface JournalCsvOptions { readonly store: Store; readonly tenantId: string; /** Export only lines belonging to this entity. */ readonly entityId?: string; /** Entries effective on or after this instant. */ readonly from?: Date; /** Entries effective strictly before this instant. */ readonly to?: Date; /** Entries read per page. Default 500. */ readonly pageSize?: number; /** Internal upper bound used to keep a multi-pass export on one journal snapshot. */ readonly throughSeq?: number; /** Export entries with a journal sequence greater than this. */ readonly afterSeq?: number; /** Target decimal places for exact, balanced rounding. Omit for unchanged output. */ readonly decimals?: number; /** Metadata keys to read as dimensions. Each key becomes a column named after it. */ readonly dimensions?: readonly string[]; /** * When true, convert every entry's amounts to the reporting currency using * stored valuations. Adds reporting_asset, reporting_debit, reporting_credit, * price, and price_source columns. Entries with no movement (manual, opening, * account moves) need a matching entry in `manualPrices` unless all their * lines are already denominated in `reportingAsset`. A movement without a * stored valuation stops the export. */ readonly inReportingCurrency?: boolean; /** * The reporting currency asset id. Required when inReportingCurrency is true. * Lines already denominated in this asset use price 1/1. */ readonly reportingAsset?: AssetId; /** * Target decimal places for the reporting amounts. Defaults to 2. * Each entry is rounded independently (largest-remainder), so debits equal credits. */ readonly reportingDecimals?: number; /** * Manual prices for entries with no movement (manual entries, openings, * account moves). Keyed by the base asset id. If an entry without a movement * has lines not in the reporting asset and no manual price is supplied, the * export stops with an error. */ readonly manualPrices?: readonly ManualPrice[]; }",
                 "kind": [
                   "interface"
                 ],
@@ -2946,7 +2968,7 @@
                 "name": "LedgerEntryLine"
               },
               {
-                "declaration": "export interface LedgerExportOptions extends JournalCsvOptions { readonly accountMap: Readonly<Record<string, string>>; /** Export only lines of this full asset id. Required when the journal holds more than one. */ readonly asset?: string; }",
+                "declaration": "export interface LedgerExportOptions extends JournalCsvOptions { readonly accountMap: Readonly<Record<string, string>>; /** * Export only lines of this full asset id. Required when the journal holds * more than one asset, unless `inReportingCurrency` is true (in which case * the multi-asset restriction is lifted automatically). */ readonly asset?: string; }",
                 "kind": [
                   "interface"
                 ],
@@ -2973,6 +2995,13 @@
                 ],
                 "name": "LINE_ROLES",
                 "type": "readonly LineRole[]"
+              },
+              {
+                "declaration": "export interface LineReportingAmount { readonly raw: bigint; readonly decimals: number; readonly asset: string; /** Original amount string for use in description. */ readonly originalStr: string; readonly originalAsset: string; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "LineReportingAmount"
               },
               {
                 "declaration": "export type LineRole = 'cash' | 'issued' | 'receivable' | 'payable' | 'unapplied' | 'customer_credit' | 'unexplained' | 'network_fees' | 'uncategorized_income' | 'uncategorized_expense' | 'conversion' | 'refund_clearing' | 'deposit_clearing' | 'redemption_payable' | 'clawback' | 'due_to' | 'due_from' | 'in_transit' | 'opening_balance' | 'other';",
@@ -3022,6 +3051,13 @@
                   "interface"
                 ],
                 "name": "LotSlice"
+              },
+              {
+                "declaration": "export interface ManualPrice { /** The full asset id this price applies to, e.g. `native` or `USDC:GA5Z...` */ readonly asset: AssetId; /** Price as a decimal string, e.g. \"0.10\" meaning 1 unit of asset = 0.10 reporting units. */ readonly price: string; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "ManualPrice"
               },
               {
                 "kind": [

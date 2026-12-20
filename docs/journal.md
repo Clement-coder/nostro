@@ -147,7 +147,7 @@ for await (const line of journalBeancountRows({ store, tenantId: 'acme', commodi
 
 One row per journal line, RFC 4180 with CRLF line endings. Columns: `entry_id`, `seq`, `kind`,
 `posted_at`, `effective_at`, `description`, `line_no`, `account`, `entity`, `role`, `asset`, `debit`, `credit`,
-`movement_id`, `tx_hash`, `expectation_reference`, `exception_id`, `exception_code`, `value`.
+`movement_id`, `tx_hash`, `expectation_reference`, `exception_id`, `exception_code`, `value`, `value_asset`.
 
 - Amounts are exact decimal strings, never floats, even beyond 64 bits.
 - `from` / `to` select by effective date: `from` inclusive, `to` exclusive.
@@ -155,6 +155,55 @@ One row per journal line, RFC 4180 with CRLF line endings. Columns: `entry_id`, 
 - Text that a spreadsheet would run as a formula (starting with `=`, `+`, `-`, `@` or a tab) is
   prefixed with `'`. References and account codes come from users, and these files get opened in
   spreadsheets. Payment memo text, which the payer controls, is never written.
+- `value` is the line's proportional share of the stored valuation (empty if no valuation). `value_asset` names the reporting asset for that valuation.
+
+### Reporting currency (`--in-reporting-currency`)
+
+`nostro export --in-reporting-currency --asset USDC:GA5Z...` converts every entry to one reporting
+currency using the valuations stored by `valueMovements()`. Five columns are added: `reporting_asset`,
+`reporting_debit`, `reporting_credit`, `price`, and `price_source`.
+
+**Worked example.** A receipt of 30 XLM is split into 25 for INV-2 and 5 of credit. With XLM valued
+at 0.10 USDC each the entry becomes:
+
+| Role | XLM | Reporting (USDC) |
+|---|---|---|
+| cash | Dr 30.0000000 | Dr 3.00 |
+| receivable | Cr 25.0000000 | Cr 2.50 |
+| customer_credit | Cr 5.0000000 | Cr 0.50 |
+
+Each entry is rounded independently to `--decimals` places (default 2) using largest-remainder
+distribution, so debits equal credits in the reporting currency without a rounding account.
+
+**Gains.** Cash leaves at the price of the day it left. The difference between that price and the
+price it arrived at is a gain or loss that accumulates in the cash account; it is not separately
+booked. Document this in your accounting system.
+
+**Missing valuations.** A movement without a stored valuation stops the export. The error gives the
+count and the first 20 movement ids. Run `valueMovements()` or `nostro value` first.
+
+**Manual entries, openings, and account moves** have no movement. If all their lines are already in
+the reporting asset, no price is needed. Otherwise pass `--price <ASSET>=<decimal>` for each foreign
+asset (repeatable), e.g. `--price native=0.10`. These lines show `manual` in `price_source`.
+
+```sh
+# CSV: reporting amounts alongside the original
+nostro export --in-reporting-currency --asset USDC:GA5Z... --price native=0.10
+
+# QuickBooks: reporting amounts replace original amounts; multi-asset in one file
+nostro export --format quickbooks --account-map qb.json \
+  --in-reporting-currency --asset USDC:GA5Z... --price native=0.10 --output qb.csv
+
+# Xero: same
+nostro export --format xero --account-map xero.json \
+  --in-reporting-currency --asset USDC:GA5Z... --price native=0.10 --output xero.csv
+```
+
+In QuickBooks and Xero mode, reporting amounts replace the original asset amounts and the description
+gains the original amount and asset in brackets (e.g. `Received XLM [30.0000000 native]`). The
+single-asset restriction is lifted: all assets export into one file.
+
+`GET /v1/journal.csv?inReportingCurrency=true` gives the CSV form via the HTTP API.
 
 ### Rounding (`--decimals`)
 
