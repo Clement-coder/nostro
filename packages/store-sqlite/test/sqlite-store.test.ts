@@ -12,6 +12,7 @@ import {
   JOURNAL_ENTRY_KINDS,
   LINE_ROLES,
   MOVEMENT_KINDS,
+  sweepExpectations,
   Money,
   NATIVE,
   STORE_CONTRACT_VERSION,
@@ -164,6 +165,42 @@ describe('SqliteStore', () => {
   it('refuses an in-memory database, which a second connection could not share', () => {
     for (const filename of ['', ':memory:', 'file::memory:?cache=shared']) {
       expect(() => new SqliteStore({ filename })).toThrow(/needs a database file/)
+    }
+  })
+
+  it('preserves dismissed expiries across the expiry index upgrade', async () => {
+    const filename = freshFile()
+    const db = new Database(filename)
+    registerJournalFunctions(db)
+    // Stop just before the expiry index upgrade; later migrations run on top of it too.
+    const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('CREATE INDEX expectations_expiry'))
+    for (const sql of MIGRATIONS.slice(0, upgrade)) db.exec(sql)
+    db.pragma('user_version = ' + upgrade)
+    // Today's insertExpectation writes the schedule columns a later migration adds; lend them for the seed.
+    db.exec('ALTER TABLE expectations ADD COLUMN schedule_id TEXT; ALTER TABLE expectations ADD COLUMN schedule_period TEXT')
+    db.close()
+    const old = new SqliteStore({ filename })
+    await old.transaction(async tx => {
+      const e = await tx.insertExpectation({
+        tenantId: 't', reference: 'EXP', account: 'G' + 'A'.repeat(55),
+        amount: Money.parse('10', NATIVE), expiresAt: new Date('2026-01-01'),
+      })
+      const x = await tx.openException({
+        tenantId: 't', code: 'EXPECTATION_EXPIRED', expectationId: e.id,
+        account: e.account, amount: e.amount, detail: 'expired', evidence: { status: 'open' },
+      })
+      await tx.resolveException('t', x.id, { status: 'dismissed', note: 'seen' })
+    })
+    await old.close()
+    const seeded = new Database(filename)
+    seeded.exec('ALTER TABLE expectations DROP COLUMN schedule_id; ALTER TABLE expectations DROP COLUMN schedule_period')
+    seeded.close()
+    const store = await freshStore(filename)
+    try {
+      const report = await sweepExpectations({ store, tenantId: 't', asOf: new Date('2026-02-01') })
+      expect(report).toMatchObject({ expired: 0, skipped: 1, errors: [] })
+    } finally {
+      await store.close()
     }
   })
 

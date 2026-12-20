@@ -1449,10 +1449,58 @@ export function describeStoreConformance(
         expect(first.scanned).toBe(2)
         expect(first.expired).toBe(2)
         const raised = await store.listExceptions({ tenantId: T, code: 'EXPECTATION_EXPIRED' })
+        expect(raised.find((x) => x.expectationId === part.id)?.amount).toEqual(usdc('6'))
         expect(raised.map((x) => x.expectationId).sort()).toEqual([open.id, part.id].sort())
         const second = await sweepExpectations({ store, tenantId: T, asOf })
         expect(second.expired).toBe(0)
         expect(await store.listExceptions({ tenantId: T, code: 'EXPECTATION_EXPIRED' })).toHaveLength(2)
+      })
+
+      for (const action of ['settle', 'cancel', 'extend', 'clear'] as const) {
+        it('resolves an expiry on ' + action, async () => {
+          const e = await store.transaction(tx => tx.insertExpectation({
+            tenantId: T, reference: 'EXP', account: ACCOUNT, amount: usdc('10'), expiresAt: new Date('2026-01-01'),
+          }))
+          const sweep = () => sweepExpectations({ store, tenantId: T, asOf: new Date('2026-03-01') })
+          expect((await sweep()).expired).toBe(1)
+          if (action === 'settle') {
+            const m = await record({ amount: e.amount })
+            await store.transaction(tx => tx.allocate({
+              tenantId: T, movementId: m.id, expectationId: e.id, amount: e.amount, strategy: 'manual',
+            }))
+          } else if (action === 'cancel') {
+            await store.transaction(tx => tx.cancelExpectation(T, e.id, 'void'))
+          } else {
+            const expiresAt = action === 'clear' ? null : new Date('2026-02-01')
+            await store.transaction(tx => tx.amendExpectation(T, e.id, { expiresAt }, 'change expiry'))
+          }
+          const [old] = await store.listExceptions({ tenantId: T, expectationId: e.id })
+          expect(old?.status).toBe('resolved')
+          expect(await store.listEvents({ tenantId: T })).toContainEqual(
+            expect.objectContaining({ type: 'exception.resolved', subjectId: old!.id }),
+          )
+          expect((await sweep()).expired).toBe(action === 'extend' ? 1 : 0)
+          if (action === 'extend') {
+            const [fresh] = await store.listExceptions({ tenantId: T, expectationId: e.id, status: 'open' })
+            await store.transaction(tx => tx.resolveException(T, fresh!.id, { status: 'dismissed', note: 'accepted' }))
+            expect((await sweep()).expired).toBe(0)
+          }
+        })
+      }
+
+      it('leaves no open expiry when payment races the sweep', async () => {
+        const e = await store.transaction(tx => tx.insertExpectation({
+          tenantId: T, reference: 'EXP', account: ACCOUNT, amount: usdc('10'), expiresAt: new Date('2026-01-01'),
+        }))
+        const m = await record({ amount: e.amount })
+        const [result] = await Promise.all([
+          sweepExpectations({ store, tenantId: T, asOf: new Date('2026-03-01') }),
+          store.transaction(tx => tx.allocate({
+            tenantId: T, movementId: m.id, expectationId: e.id, amount: e.amount, strategy: 'manual',
+          })),
+        ])
+        expect(result.errors).toEqual([])
+        expect(await store.listExceptions({ tenantId: T, expectationId: e.id, status: 'open' })).toEqual([])
       })
 
       it('raises only one expiry when two sweeps race', async () => {

@@ -713,6 +713,15 @@ export const MIGRATIONS: readonly ((s: string) => readonly string[])[] = [
     `CREATE INDEX journal_entries_tenant_seq ON ${s}.journal_entries (tenant_id, seq)`,
   ],
   (s) => [
+    `UPDATE ${s}.exceptions x JOIN ${s}.expectations e ON e.tenant_id = x.tenant_id AND e.id = x.expectation_id
+     SET x.evidence = JSON_SET(x.evidence, '$.expiresAt',
+       CONCAT(LEFT(DATE_FORMAT(e.expires_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z'))
+     WHERE x.code = 'EXPECTATION_EXPIRED'`,
+    `ALTER TABLE ${s}.exceptions MODIFY COLUMN expired_expectation ${T}
+       GENERATED ALWAYS AS (CASE WHEN code = 'EXPECTATION_EXPIRED' AND status = 'open' THEN expectation_id END) STORED`,
+    `CREATE INDEX expectations_expiry ON ${s}.expectations (tenant_id, status, expires_at)`,
+  ],
+  (s) => [
     `ALTER TABLE ${s}.expectations ADD COLUMN schedule_id TEXT`,
     `ALTER TABLE ${s}.expectations ADD COLUMN schedule_period TEXT`,
     `ALTER TABLE ${s}.schedules ADD COLUMN due_after_days INTEGER NOT NULL DEFAULT 0`,
