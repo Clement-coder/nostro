@@ -75,7 +75,7 @@ describe('POST /v1/expectations/batch', () => {
     let calls = 0
     store.transaction = (async (fn: Parameters<typeof original>[0]) => {
       calls += 1
-      if (calls === 3) throw new Error('connection lost')
+      if (calls === 4) throw new Error('connection lost')
       return original(fn)
     }) as typeof store.transaction
     const res = await post(server, [good('one'), good('two'), good('three'), good('four'), good('five')])

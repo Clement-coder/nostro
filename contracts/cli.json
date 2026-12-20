@@ -70,6 +70,64 @@
       "usage": "<reference> --reason <why> [--amount <amount>] [options]"
     },
     {
+      "name": "audit",
+      "options": {
+        "after": {
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "jsonl": {
+          "type": "boolean"
+        },
+        "key-id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "string"
+        },
+        "operation-id": {
+          "type": "string"
+        },
+        "order": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "subject-id": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "summary": "List API write audit entries",
+      "supportsJson": true,
+      "supportsJsonl": true,
+      "usage": "[options]"
+    },
+    {
       "name": "cancel",
       "options": {
         "api": {
@@ -509,13 +567,31 @@
         "after": {
           "type": "string"
         },
+        "amount": {
+          "type": "string"
+        },
         "api": {
+          "type": "string"
+        },
+        "asset": {
           "type": "string"
         },
         "config": {
           "type": "string"
         },
         "db": {
+          "type": "string"
+        },
+        "decimals": {
+          "type": "string"
+        },
+        "direction": {
+          "type": "string"
+        },
+        "due-from": {
+          "type": "string"
+        },
+        "due-to": {
           "type": "string"
         },
         "help": {
@@ -531,7 +607,22 @@
         "limit": {
           "type": "string"
         },
+        "max-amount": {
+          "type": "string"
+        },
+        "min-amount": {
+          "type": "string"
+        },
+        "order": {
+          "type": "string"
+        },
+        "overdue": {
+          "type": "boolean"
+        },
         "profile": {
+          "type": "string"
+        },
+        "reference-prefix": {
           "type": "string"
         },
         "status": {
@@ -832,13 +923,25 @@
         "account": {
           "type": "string"
         },
+        "amount": {
+          "type": "string"
+        },
         "api": {
+          "type": "string"
+        },
+        "asset": {
           "type": "string"
         },
         "config": {
           "type": "string"
         },
         "db": {
+          "type": "string"
+        },
+        "decimals": {
+          "type": "string"
+        },
+        "direction": {
           "type": "string"
         },
         "disposition": {
@@ -852,6 +955,15 @@
           "type": "boolean"
         },
         "limit": {
+          "type": "string"
+        },
+        "max-amount": {
+          "type": "string"
+        },
+        "min-amount": {
+          "type": "string"
+        },
+        "order": {
           "type": "string"
         },
         "profile": {
@@ -1223,40 +1335,6 @@
       "usage": "<exception-id> (--apply <reference[=amount]>... | --ignore | --close) --note <why> [options] | --file <decisions.csv> [--mode atomic|row] [options]"
     },
     {
-      "name": "reverse",
-      "options": {
-        "api": {
-          "type": "string"
-        },
-        "config": {
-          "type": "string"
-        },
-        "db": {
-          "type": "string"
-        },
-        "help": {
-          "short": "h",
-          "type": "boolean"
-        },
-        "json": {
-          "type": "boolean"
-        },
-        "profile": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "tenant": {
-          "type": "string"
-        }
-      },
-      "summary": "Reverse an allocation and return the payment to review",
-      "supportsJson": true,
-      "supportsJsonl": false,
-      "usage": "<allocation-id> --reason <why> [options]"
-    },
-    {
       "name": "review",
       "options": {
         "api": {
@@ -1320,13 +1398,7 @@
         "direction": {
           "type": "string"
         },
-        "due-after-days": {
-          "type": "string"
-        },
         "end-at": {
-          "type": "string"
-        },
-        "expires-after-days": {
           "type": "string"
         },
         "help": {
@@ -1335,12 +1407,6 @@
         },
         "json": {
           "type": "boolean"
-        },
-        "memo": {
-          "type": "string"
-        },
-        "payers": {
-          "type": "string"
         },
         "profile": {
           "type": "string"
