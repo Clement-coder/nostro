@@ -52,3 +52,50 @@ files from those servers.
 
 CI runs `scripts/check-backup-restore.mjs` against a migrated SQLite database to
 ensure a backup can be restored and opened by the current binary.
+
+## Listing and removing tenants
+
+`nostro` keeps multiple tenants in one database. Listing and removing tenants are
+operator-only commands run directly against the database (they are not on
+`StoreReader` and not exposed over the HTTP API):
+
+```bash
+nostro tenants --db /var/lib/nostro/nostro.db
+nostro tenants --db /var/lib/nostro/nostro.db --json
+```
+
+Each row reports the tenant id, number of movements, journal entries and open
+exceptions, and the first and last recorded activity timestamps.
+
+To preview deleting a tenant that has left without changing anything:
+
+```bash
+nostro tenants remove acme --dry-run --db /var/lib/nostro/nostro.db
+nostro tenants remove acme --dry-run --json --db /var/lib/nostro/nostro.db
+```
+
+To remove a tenant permanently:
+
+```bash
+# Interactive: asks you to type the tenant id to confirm.
+nostro tenants remove acme --actor alice@example.com --reason "Contract ended" --db /var/lib/nostro/nostro.db
+
+# Non-interactive / scripts:
+nostro tenants remove acme --yes --actor automation --reason "Contract ended" --json --db /var/lib/nostro/nostro.db
+```
+
+Removal runs in a single transaction and deletes from every table with a
+`tenant_id` column. The append-only triggers on the journal, period actions,
+refund links, and event log remain in place and accept deletes only while
+`removeTenant()` is running and only for the targeted tenant.
+
+Removal refuses while the tenant still has any watched accounts or unrevoked API
+keys and lists them so you can stop watching those accounts and revoke the keys
+first. One audit row stays in `tenant_removals` with `id`, `removed_tenant_id`,
+`removed_at`, `actor`, `reason`, and deleted row counts per table; it holds no
+payment data.
+
+> **Retention and backups:** Accounting records often must be kept for years by
+> law, and existing database backups still hold the removed tenant's data until
+> those backups expire or are rotated. Checking legal retention obligations and
+> handling backups is the operator's responsibility.

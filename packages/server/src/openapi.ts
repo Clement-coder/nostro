@@ -71,8 +71,8 @@ function webhookOp(eventType: string, schemaName: string, summary: string) {
 }
 
 /** Each property of a querystring schema, as an OpenAPI query parameter. */
-function parameters(schema: { properties: Record<string, object> }) {
-  return Object.entries(schema.properties).map(([name, s]) => ({ name, in: 'query', required: false, schema: s }))
+function parameters(schema: { properties: Record<string, object>; required?: readonly string[] }) {
+  return Object.entries(schema.properties).map(([name, s]) => ({ name, in: 'query', required: schema.required?.includes(name) ?? false, schema: s }))
 }
 
 const idParam = (what: string) => ({ name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: `The ${what}'s id.` })
@@ -93,6 +93,30 @@ function withScopes<T extends { paths: Record<string, Record<string, object>> }>
   }
   return doc
 }
+
+/** One result per item, in order. `invalid`, `conflict` and `error` always carry a full problem. */
+const batchResults = {
+  type: 'object',
+  required: ['data'],
+  properties: {
+    data: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['index', 'status'],
+        properties: {
+          index: { type: 'integer', minimum: 0 },
+          reference: { type: ['string', 'null'] },
+          status: { enum: ['created', 'unchanged', 'conflict', 'invalid', 'error', 'not_attempted'] },
+          expectation: { type: 'object' },
+          expected: { type: 'object' },
+          received: {},
+          problem: { type: 'object', required: ['type', 'title', 'status', 'code', 'detail'], properties: { type: { type: 'string' }, title: { type: 'string' }, status: { type: 'integer' }, code: { type: 'string' }, detail: { type: 'string' } } },
+        },
+      },
+    },
+  },
+} as const
 
 export function buildOpenApi() {
   const doc = {
@@ -262,10 +286,10 @@ export function buildOpenApi() {
         post: {
           operationId: 'batchCreateExpectations',
           summary: 'Create or compare up to 1000 expectations',
-          requestBody: { required: true, content: { 'application/json': { schema: { type: 'array', minItems: 1, maxItems: 1000, items: {} } } } },
+          requestBody: { required: true, content: { 'application/json': { schema: { type: 'array', minItems: 1, maxItems: 1000, items: expectationBody } } } },
           responses: {
-            '200': { description: 'Every item was created or already matched.', content: { 'application/json': { schema: { type: 'object', required: ['data'], properties: { data: { type: 'array', items: { type: 'object' } } } } } } },
-            '207': { description: 'At least one existing expectation conflicts with the submitted fields.' },
+            '200': { description: 'Every item was created or already matched.', content: { 'application/json': { schema: batchResults } } },
+            '207': { description: 'At least one item is `invalid`, `conflict`, `error` or `not_attempted`. Every item still has a result.', content: { 'application/json': { schema: batchResults } } },
             '413': problem('The request exceeds the batch body limit.'),
             ...errors,
           },

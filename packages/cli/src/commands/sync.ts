@@ -1,13 +1,13 @@
-import { COMMON, NETWORK, RATE_LIMIT, accounts, flag, network, positionals, rateLimit, tenant } from '../args.js'
+import { COMMON, NETWORK, RATE_LIMIT, RPC, accounts, flag, network, positionals, rateLimit, tenant } from '../args.js'
 import type { Command } from '../command.js'
-import { COMMON_HELP, NETWORK_HELP, RATE_LIMIT_HELP, horizonClient, movementSources, withStore } from '../command.js'
+import { COMMON_HELP, NETWORK_HELP, RATE_LIMIT_HELP, RPC_HELP, horizonClient, movementSources, withStore } from '../command.js'
 import { json, table, write } from '../io.js'
 import type { StreamProgress } from '../work.js'
 import { syncAll } from '../work.js'
 
 export const sync: Command = {
   name: 'sync',
-  summary: "Ingest the accounts' history from Horizon",
+  summary: "Ingest the accounts' history from Horizon and/or RPC token events",
   usage: '--account <G...> [options]',
   help: `Reads every effect and every fee for each account from Horizon and records them as movements,
 from the start of the history Horizon keeps, then from where the last sync stopped. Runs until each
@@ -16,11 +16,12 @@ position is saved in the same transaction as the movements it covers.
 
 Options:
 ${NETWORK_HELP}
+${RPC_HELP}
 ${RATE_LIMIT_HELP}
   --once              Read at most one round of pages per account, then stop
   --keep-source-records Store raw Horizon inputs with movements (about 320 MB per 100,000 movements)
 ${COMMON_HELP}`,
-  options: { ...COMMON, ...NETWORK, ...RATE_LIMIT, once: { type: 'boolean' }, 'keep-source-records': { type: 'boolean' } },
+  options: { ...COMMON, ...NETWORK, ...RPC, ...RATE_LIMIT, once: { type: 'boolean' } },
   async run(args, io) {
     positionals(args, 0)
     const tenantId = tenant(args, io)
@@ -37,7 +38,7 @@ ${COMMON_HELP}`,
         store,
         tenantId,
         accounts: list,
-        sources: movementSources(client, net),
+        sources: movementSources(client, net, args, io),
         once,
         sourceRecords: keepSourceRecords,
         ...(io.signal === undefined ? {} : { signal: io.signal }),

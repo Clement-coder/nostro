@@ -143,6 +143,65 @@ describe('nostro migrate', () => {
     expect(stderr).toMatch(new RegExp(`schema version 99, newer than this nostro understands \\(${SQLITE_MIGRATIONS.length}\\)\\. Upgrade @nostro-labs/cli; nothing was changed`))
   })
 
+  it('checks the live schema with --check and exits 1 on differences without repairing', async () => {
+    const cwd = await migrated()
+    const ok = await nostro(cwd, ['migrate', '--check'])
+    expect(ok.code).toBe(0)
+    expect(ok.stdout).toContain('schema is intact')
+
+    const db = new Database(join(cwd, 'nostro.db'))
+    db.exec('DROP TRIGGER events_no_delete')
+    db.close()
+
+    const bad = await nostro(cwd, ['migrate', '--check'])
+    expect(bad.code).toBe(1)
+    expect(bad.stderr).toContain('events.events_no_delete')
+
+    // Verify --check did not repair the trigger
+    const dbCheck = new Database(join(cwd, 'nostro.db'), { readonly: true })
+    expect(dbCheck.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'events_no_delete'").get()).toBeUndefined()
+    dbCheck.close()
+  })
+
+  it('dumps a tenant to NDJSON and loads it into a fresh database, reporting omitted API keys', async () => {
+    const srcCwd = await migrated()
+    await nostro(srcCwd, ['expect', 'INV-DUMP', '--account', A, '--amount', '25', '--tenant', 'acme'])
+    expect((await nostro(srcCwd, ['keys', 'create', '--tenant', 'acme', '--label', 'ci', '--scopes', 'read'])).code).toBe(0)
+
+    const dumpFile = join(srcCwd, 'acme.ndjson')
+    const dumped = await nostro(srcCwd, ['dump', '--tenant', 'acme', '--output', dumpFile])
+    expect(dumped.code).toBe(0)
+
+    const dstCwd = await migrated()
+    const loaded = await nostro(dstCwd, ['load', dumpFile])
+    expect(loaded.code).toBe(0)
+    expect(loaded.stdout).toContain('Loaded tenant acme')
+    expect(loaded.stdout).toContain('Left out 1 API key(s)')
+  })
+
+  it('dumps to stdout, loads with --json, and refuses to load the same tenant twice', async () => {
+    const srcCwd = await migrated()
+    await nostro(srcCwd, ['expect', 'INV-OUT', '--account', A, '--amount', '5', '--tenant', 'acme'])
+    const dumped = await nostro(srcCwd, ['dump', '--tenant', 'acme'])
+    expect(dumped.code).toBe(0)
+    const lines = dumped.stdout.trimEnd().split('\n').map((l) => JSON.parse(l) as { kind?: string; type?: string })
+    expect(lines.length).toBeGreaterThanOrEqual(3)
+
+    const dstCwd = await migrated()
+    const dumpFile = join(dstCwd, 'acme.ndjson')
+    writeFileSync(dumpFile, dumped.stdout)
+    const loaded = await nostro(dstCwd, ['load', 'acme.ndjson', '--json'])
+    expect(loaded.code).toBe(0)
+    const summary = JSON.parse(loaded.stdout) as { tenantId: string; counts: Record<string, number>; omittedApiKeys: number }
+    expect(summary.tenantId).toBe('acme')
+    expect(summary.omittedApiKeys).toBe(0)
+    expect(Object.values(summary.counts).reduce((a, b) => a + b, 0)).toBeGreaterThan(0)
+
+    const again = await nostro(dstCwd, ['load', 'acme.ndjson'])
+    expect(again.code).toBe(1)
+    expect((await nostro(dstCwd, ['tenants', '--json'])).stdout).toContain('"acme"')
+  })
+
   it('refuses an in-memory database, which would vanish when it exits', async () => {
     for (const db of [':memory:', 'sqlite:']) {
       expect(await nostro(workspace(), ['migrate', '--db', db])).toMatchObject({
@@ -193,20 +252,39 @@ describe('nostro export formats', () => {
       const run = await nostro(cwd, argv, { fetch: h.fetch })
       if (run.code !== 0) throw new Error(run.stderr)
     }
+    // The documented command: a G address.
     const run = await nostro(cwd, [
       'export', '--format', 'ofx',
-      '--account', `assets:stellar:testnet:${A}`,
+      '--account', A,
       '--asset', 'native',
       '--currency', 'USD',
       '--from', '2000-01-01', '--to', '2100-01-01',
     ])
     expect(run).toMatchObject({ code: 0, stderr: '' })
-    expect(run.stdout.startsWith('OFXHEADER:100\r\nDATA:OFXSGML\r\nVERSION:202\r\n')).toBe(true)
-    expect(run.stdout).toContain('<CURDEF>USD\r\n')
-    expect(run.stdout).toContain(`<ACCTID>assets:stellar:testnet:${A}\r\n`)
-    expect(run.stdout).toContain('<TRNTYPE>CREDIT\r\n')
-    expect(run.stdout).toContain('<TRNTYPE>DEBIT\r\n')
-    expect(run.stdout).toContain('<LEDGERBAL>\r\n')
+    expect(run.stdout.startsWith('<?xml version="1.0" encoding="UTF-8" standalone="no"?>\r\n<?OFX OFXHEADER="200" VERSION="220"')).toBe(true)
+    expect(run.stdout).toContain('<CURDEF>USD</CURDEF>')
+    const acctId = /<ACCTID>([^<]*)<\/ACCTID>/.exec(run.stdout)![1]!
+    expect(acctId.length).toBeLessThanOrEqual(22)
+    expect(acctId.startsWith(A.slice(-8))).toBe(true)
+    const amounts = [...run.stdout.matchAll(/<TRNAMT>([^<]*)<\/TRNAMT>/g)].map((m) => BigInt(m[1]!.replace('.', '')))
+    expect(amounts.length).toBeGreaterThan(1)
+    expect(run.stdout).toContain('<TRNTYPE>CREDIT</TRNTYPE>')
+    expect(run.stdout).toContain('<TRNTYPE>DEBIT</TRNTYPE>')
+    const closing = BigInt(/<BALAMT>([^<]*)<\/BALAMT>/.exec(run.stdout)![1]!.replace('.', ''))
+    expect(closing).toBe(amounts.reduce((sum, a) => sum + a, 0n))
+    // The ledger code still works and gives the same lines.
+    const byCode = await nostro(cwd, [
+      'export', '--format', 'ofx', '--account', `assets:stellar:testnet:${A}`, '--asset', 'native', '--currency', 'USD',
+      '--from', '2000-01-01', '--to', '2100-01-01',
+    ])
+    expect([...byCode.stdout.matchAll(/<FITID>([^<]*)</g)].map((m) => m[1])).toEqual([...run.stdout.matchAll(/<FITID>([^<]*)</g)].map((m) => m[1]))
+    // An unknown wallet is an error, not an empty statement.
+    const unknown = await nostro(cwd, [
+      'export', '--format', 'ofx', '--account', `G${'Q'.repeat(55)}`, '--asset', 'native', '--currency', 'USD',
+      '--from', '2000-01-01', '--to', '2100-01-01',
+    ])
+    expect(unknown.code).toBe(1)
+    expect(unknown.stderr).toContain('no movements and no opening')
   })
 })
 
@@ -473,5 +551,32 @@ describe('nostro reconcile', () => {
     const exported = await nostro(cwd, ['export', '--entity', 'alpha'])
     expect(exported.code).toBe(0)
     expect(exported.stdout).toContain('entity')
+  })
+
+  it('lists entities and ownership as tables, and refuses incomplete or conflicting entity commands', async () => {
+    const cwd = await migrated()
+    expect((await nostro(cwd, ['entity', 'create', '--id', 'alpha', '--name', 'Alpha'])).code).toBe(0)
+    const assigned = await nostro(cwd, ['entity', 'assign', '--account', A, '--entity-id', 'alpha', '--json'])
+    expect(JSON.parse(assigned.stdout)).toMatchObject({ account: A, entityId: 'alpha', network: 'testnet' })
+
+    const list = await nostro(cwd, ['entity', 'list'])
+    expect(list.stdout).toMatch(/^ID +NAME +CREATED\n/)
+    expect(list.stdout).toContain('Alpha')
+    const accounts = await nostro(cwd, ['entity', 'accounts', '--entity-id', 'alpha', '--account', A])
+    expect(accounts.stdout).toMatch(/^NETWORK +ACCOUNT +ENTITY\n/)
+    expect(accounts.stdout).toContain(A)
+    expect(JSON.parse((await nostro(cwd, ['entity', 'accounts', '--entity-id', 'nobody', '--json'])).stdout)).toEqual([])
+
+    const duplicate = await nostro(cwd, ['entity', 'create', '--id', 'alpha', '--name', 'Again'])
+    expect(duplicate.code).toBe(1)
+    for (const argv of [
+      ['create', '--name', 'No id'],
+      ['create', '--id', 'gamma'],
+      ['assign', '--entity-id', 'alpha'],
+      ['assign', '--account', A],
+      ['rename'],
+    ]) {
+      expect((await nostro(cwd, ['entity', ...argv])).code).toBe(2)
+    }
   })
 })

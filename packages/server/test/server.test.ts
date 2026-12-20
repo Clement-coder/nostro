@@ -319,7 +319,8 @@ describe('expectations', () => {
     }
     expect((await app.inject({ url: '/v1/expectations', headers: auth() })).json().data).toEqual([])
     const big = await post(app, { ...ok, metadata: { note: 'x'.repeat(70 * 1024) } })
-    expect(big.statusCode).toBe(400)
+    expect(big.statusCode).toBe(413)
+    expect(big.json()).toMatchObject({ code: 'body_too_large' })
   })
 
   it('cancels an open expectation, records its reason and event, and maps refusals', async () => {

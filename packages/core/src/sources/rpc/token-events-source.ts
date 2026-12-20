@@ -1,176 +1,286 @@
 /**
- * RpcTokenEventsSource — MovementSource for SEP-41 token transfers (#24).
+ * Stellar RPC source for SEP-41 token movements (issues #24 and #165).
  *
- * Reads `transfer`, `mint`, `burn` and `clawback` events from Stellar RPC for
- * the listed token contracts that touch the watched account, and normalises them
- * with the CAP-67 decoder (`sources/events/normalize.ts`).
+ * Reads `transfer`, `mint`, `burn` and `clawback` contract events from an RPC
+ * endpoint, decodes their base64 XDR ScVals and normalises them through the
+ * transport-independent `normalizeTokenEvents()` helper.
  *
- * Constraints enforced here:
- *   - Only listed tokens. Unlisted contracts are never recorded.
- *   - No double-counting SACs. SAC contract ids are skipped; their movements
- *     already arrive via HorizonEffectsSource as account_credited/debited.
- *   - Cursor advances in the same transaction as movements (ADR 0005).
- *
- * The cursor is a Stellar RPC paging cursor string (not a ledger number),
- * persisted via the store's cursor API alongside each batch of movements.
- *
- * First sync: if no cursor is stored, `startLedger` is set to
- * `latestLedger - ledgerRetentionWindow + 1` (oldest available). History
- * before that window is not available from RPC; a TODO is left for archive
- * replay.
+ * Design decisions:
+ * - Reusable across accounts: the account to match comes from `PullRequest`,
+ *   never from the constructor.
+ * - SAC / SEP-11 asset events (a trailing `CODE:ISSUER` topic) are skipped with
+ *   one warning per token, because Horizon already records those movements.
+ * - Unknown event names are skipped; a *known* event with an unreadable value
+ *   fails closed so a partial replay cannot silently drop money.
+ * - No more than 25 tokens: at most 5 contracts per filter and 5 filters.
  */
 
-import type { AssetId } from '../../money/asset.js'
 import type { NewMovement } from '../../model/index.js'
-import { normalizeTokenEvents } from '../events/normalize.js'
-import type { RawContractEvent } from '../events/normalize.js'
-import type { StellarRpcClient, RpcEvent } from './client.js'
+import { contractAsset } from '../../money/index.js'
+import { parseMuxedAddress } from '../../strkey.js'
+import type { PullRequest, PullResult } from '../../ingest/source.js'
+import {
+  UnknownEventError,
+  normalizeTokenEvents,
+  type NormalizeEventContext,
+  type RawContractEvent,
+} from '../events/normalize.js'
+import type { StellarRpcLike } from './client.js'
+import { decodeAmount, decodeTopics, isSep11AssetTopic, ledgerOfEventId } from './scval.js'
 
 export interface TokenConfig {
-  /** AssetId for this token (`contract:C...` or `CODE:ISSUER` for a SAC). */
-  assetId: AssetId
-  /** Contract address. Must match `contractIdOf(assetId)` for contract tokens. */
-  contractId: string
-  /** Token decimals (e.g. 7 for XLM-like, 18 for many Ethereum-bridged tokens). */
+  /** C... contract id. */
+  id: string
+  /** Token decimals, used to turn the i128's smallest units into exact `Money`. */
   decimals: number
-  /**
-   * Set true if this is a SAC whose movements already arrive via Horizon.
-   * The source will skip it to avoid double-counting (#24).
-   */
-  isSac?: boolean
+  /** Optional ledger floor; RPC retention is used when absent. */
+  historyStartLedger?: number
 }
 
 export interface RpcSourceContext {
-  readonly tenantId: string
-  readonly network: string
-  /** Source label recorded on each movement, e.g. `stellar-rpc`. */
-  readonly source: string
-  /** Watched address (G... or C...). */
-  readonly account: string
+  /** Stellar network passphrase, recorded on every movement. */
+  network: string
+}
+
+export interface RpcTokenEventsSourceOptions extends RpcSourceContext {
+  /** An RPC client, which may be a FakeRpc backed by recorded fixtures. */
+  client: StellarRpcLike
+  /** Watched token contracts. No more than 25. */
+  tokens: readonly TokenConfig[]
+  /** Source name recorded on movements. Default: `rpc`. */
+  source?: string
+  /** Warnings for skipped SAC events and other non-fatal conditions. */
+  onWarning?: (message: string) => void
+  /** Fail if more than this many tokens are watched. Default: 25. */
+  maxTokens?: number
 }
 
 export interface FetchMovementsResult {
-  /** Tip observed by getEvents, independent of how much this page consumed. */
-  latestLedger?: number
-  movements: NewMovement[]
-  /** New cursor to persist. Null when nothing was returned and cursor is unchanged. */
-  cursor: string | null
+  readonly movements: readonly NewMovement[]
+  readonly cursor: string | null
+  readonly caughtUp: boolean
+}
+
+/** Base64 ScVal topic constants for the first topic of each event. */
+const TOPIC = {
+  transfer: 'AAAADwAAAAh0cmFuc2Zlcg==',
+  mint: 'AAAADwAAAARtaW50',
+  burn: 'AAAADwAAAARidXJu',
+  clawback: 'AAAADwAAAAhjbGF3YmFjaw==',
+} as const
+
+/** Five topic patterns: plain and SAC transfers plus the three supply events. */
+const EVENT_TOPICS: readonly (readonly string[])[] = [
+  [TOPIC.transfer, '*', '*'],
+  [TOPIC.transfer, '*', '*', '*'],
+  [TOPIC.mint, '*'],
+  [TOPIC.burn, '*'],
+  [TOPIC.clawback, '*'],
+]
+
+type EventName = keyof typeof TOPIC
+
+const EVENT_NAMES: Readonly<Record<string, EventName>> = {
+  [TOPIC.transfer]: 'transfer',
+  [TOPIC.mint]: 'mint',
+  [TOPIC.burn]: 'burn',
+  [TOPIC.clawback]: 'clawback',
 }
 
 export class RpcTokenEventsSource {
-  constructor(
-    private readonly client: StellarRpcClient,
-    private readonly tokens: TokenConfig[],
-    private readonly ctx: RpcSourceContext,
-  ) {}
+  readonly name: string
+  readonly network: string
 
-  /**
-   * Fetch one page of token events starting from `cursor` (or the oldest
-   * available ledger on first sync) and return normalised movements plus the
-   * next cursor.
-   *
-   * Pass the returned `cursor` on the next call. Persist it in the same
-   * transaction as the movements (ADR 0005).
-   */
-  async fetchMovements(cursor: string | null, limit = 1_000): Promise<FetchMovementsResult> {
-    // Skip SAC contracts — their movements arrive via Horizon (#24).
-    const activeTokens = this.tokens.filter((t) => !t.isSac)
-    if (activeTokens.length === 0) return { movements: [], cursor }
+  private readonly client: StellarRpcLike
+  private readonly tokens: readonly TokenConfig[]
+  private readonly byId: Map<string, TokenConfig>
+  private readonly onWarning: (message: string) => void
+  private readonly warnedSac = new Set<string>()
 
-    // On first sync, determine oldest available ledger.
-    let startLedger: number | undefined
-    if (cursor === null) {
-      const health = await this.client.getHealth()
-      startLedger = health.oldestLedger
+  constructor(opts: RpcTokenEventsSourceOptions) {
+    const max = opts.maxTokens ?? 25
+    if (opts.tokens.length > max) throw new Error(`too many tokens: at most ${max} per RPC source`)
+    for (const token of opts.tokens) {
+      if (!/^C[A-Z2-7]{55}$/.test(token.id)) throw new Error(`invalid token contract id: ${token.id}`)
+      if (!Number.isInteger(token.decimals) || token.decimals < 0 || token.decimals > 18) {
+        throw new Error(`invalid decimals for ${token.id}: ${token.decimals}`)
+      }
     }
+    this.name = opts.source ?? 'rpc'
+    this.network = opts.network
+    this.client = opts.client
+    this.tokens = opts.tokens
+    this.byId = new Map(opts.tokens.map((t) => [t.id, t]))
+    this.onWarning = opts.onWarning ?? (() => {})
+  }
 
-    // Build topic filters: watch for transfer/mint/burn/clawback events where
-    // the watched account appears in topic[1] (from) or topic[2] (to).
-    // RPC supports up to 5 filters; we use one per known kind for the account.
-    // Contract ids are limited to 5 per request; batch if needed (TODO #24).
-    const contractIds = activeTokens.map((t) => t.contractId).slice(0, 5)
+  async pull(request: PullRequest): Promise<PullResult> {
+    if (this.tokens.length === 0) return { movements: [], cursor: request.cursor, caughtUp: true }
 
-    const result = await this.client.getEvents({
-      ...(cursor !== null ? { cursor } : startLedger !== undefined ? { startLedger } : {}),
-      filters: [{ contractIds }],
-      limit,
-    })
-
-    // Build a lookup from contractId → TokenConfig
-    const tokenMap = new Map(activeTokens.map((t) => [t.contractId, t]))
-
-    const movements: NewMovement[] = []
-    for (const ev of result.events) {
-      const token = tokenMap.get(ev.contractId)
-      if (!token) continue // event from an unlisted contract — skip
-
-      const raw = decodeEvent(ev)
-      if (raw === null) continue // non-value event (diagnostic etc.)
-
-      try {
-        const batch = normalizeTokenEvents([raw], {
-          tenantId: this.ctx.tenantId,
-          network: this.ctx.network,
-          source: this.ctx.source,
-          account: this.ctx.account,
-          assetId: token.assetId,
-          decimals: token.decimals,
-        })
-        movements.push(...batch)
-      } catch (err) {
-        // Re-throw: unknown event shapes must not be silently dropped (#23).
-        throw err
+    const health = await this.client.getHealth()
+    const cursorLedger = request.cursor === null ? null : ledgerOfEventId(request.cursor)
+    if (cursorLedger === null && request.cursor !== null) {
+      throw new Error(`invalid RPC cursor: ${request.cursor}`)
+    }
+    if (cursorLedger !== null && cursorLedger < health.oldestLedger) {
+      return {
+        movements: [],
+        cursor: request.cursor,
+        caughtUp: false,
+        gap: {
+          reason: 'stale_cursor',
+          cursorLedger,
+          elderLedger: health.oldestLedger,
+          firstLedger: health.oldestLedger,
+        },
       }
     }
 
+    const firstLedger = cursorLedger ?? Math.min(...this.tokens.map((t) => t.historyStartLedger ?? health.oldestLedger))
+    const startLedger = Math.max(firstLedger, health.oldestLedger)
+    const filters = chunk(this.tokens, 5).map((group) => ({
+      type: 'contract' as const,
+      contractIds: group.map((t) => t.id),
+      topics: EVENT_TOPICS.map((t) => [...t]),
+    }))
+
+    const response = await this.client.getEvents({
+      ...(cursorLedger === null ? { startLedger } : {}),
+      filters,
+      xdrFormat: 'base64',
+      pagination: {
+        ...(request.cursor === null ? {} : { cursor: request.cursor }),
+        limit: request.limit,
+      },
+    })
+
+    const movements: NewMovement[] = []
+    let lastEventId: string | null = null
+    for (const event of response.events) {
+      if (movements.length >= request.limit) break
+      const token = this.byId.get(event.contractId)
+      if (token === undefined) {
+        lastEventId = event.id
+        continue
+      }
+      const rawTopics = decodeTopics(event.topic)
+      // EVENT_NAMES is keyed by the first topic's XDR, as sent in the filter, not by its decoded symbol.
+      const name = EVENT_NAMES[event.topic[0] ?? '']
+      if (name === undefined) {
+        lastEventId = event.id
+        continue // an unrelated contract event, not an error
+      }
+      const decoded = decodeAmount(event.value)
+      const topics = rawTopics.map(baseAccount)
+      if (!isWatched(topics, request.account)) {
+        lastEventId = event.id
+        continue
+      }
+      if (!checkShape(name, topics, event.id, token, this.onWarning, this.warnedSac)) {
+        lastEventId = event.id
+        continue
+      }
+
+      const raw: RawContractEvent = {
+        id: event.id,
+        contractId: event.contractId,
+        topics,
+        amount: decoded.amount,
+        ...(decoded.toMuxedId === null ? {} : { toMuxedId: decoded.toMuxedId }),
+        ledger: event.ledger,
+        txHash: event.txHash,
+        occurredAt: new Date(event.ledgerClosedAt),
+      }
+      const ctx: NormalizeEventContext = {
+        tenantId: request.tenantId,
+        network: this.network,
+        source: this.name,
+        account: baseAccount(request.account),
+        assetId: contractAsset(token.id),
+        decimals: token.decimals,
+      }
+      const produced = normalizeTokenEvents([raw], ctx)
+      // Keep a transfer's debit and credit together: never persist one side.
+      if (movements.length + produced.length > request.limit) break
+      movements.push(...produced)
+      lastEventId = event.id
+    }
+
+    movements.sort((a, b) => a.externalId.localeCompare(b.externalId))
+    const lastCursor = lastEventId ?? response.cursor
+    const processedLedger = lastCursor === null ? null : ledgerOfEventId(lastCursor)
+    const tip = response.latestLedger ?? health.latestLedger
+
     return {
       movements,
-      cursor: result.cursor ?? cursor,
-      ...(result.latestLedger === undefined ? {} : { latestLedger: result.latestLedger }),
+      cursor: lastCursor,
+      caughtUp: processedLedger !== null && processedLedger >= tip,
     }
   }
 }
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
+/** True when at least one address topic belongs to the requested account. */
+function isWatched(topics: readonly string[], account: string): boolean {
+  return topics.slice(1, 3).some((value) => value === baseAccount(account))
+}
 
-/**
- * Decode a raw `RpcEvent` into the shape `normalizeTokenEvents` expects.
- * Returns null for events that carry no value (e.g. diagnostic events).
- *
- * Amount decoding: RPC returns i128 as a JSON number or string. We parse to
- * BigInt, taking the absolute value (direction is determined by the topic kind).
- */
-function decodeEvent(ev: RpcEvent): RawContractEvent | null {
-  if (ev.type !== 'contract') return null
-  if (!ev.inSuccessfulContractCall) return null
-
-  // Amount is in ev.value; shape depends on whether the data is a bare i128
-  // or a map {amount, to_muxed_id}.
-  let amount: bigint
-  let toMuxedId: bigint | null = null
-
-  const val = ev.value as unknown
-  if (typeof val === 'number' || typeof val === 'string') {
-    amount = BigInt(val)
-  } else if (val !== null && typeof val === 'object' && 'amount' in val) {
-    const v = val as { amount: number | string; to_muxed_id?: number | string | null }
-    amount = BigInt(v.amount)
-    if (v.to_muxed_id != null) {
-      // to_muxed_id is a u64; coerce string or number → bigint (#23).
-      toMuxedId = BigInt(v.to_muxed_id)
+/** Validate the shape of a known event; `false` means skip (SAC/SEP-11 case). */
+function checkShape(
+  name: EventName,
+  topics: readonly string[],
+  id: string,
+  token: TokenConfig,
+  onWarning: (message: string) => void,
+  warnedSac: Set<string>,
+): boolean {
+  const [, first, second, extra] = topics
+  if (extra !== undefined) {
+    if (name !== 'transfer' || !isSep11AssetTopic(extra)) throw shapeError(id, `${name} event has an unreadable 4th topic: ${extra}`)
+    if (!warnedSac.has(token.id)) {
+      warnedSac.add(token.id)
+      onWarning(`${name} events for ${token.id} include a SEP-11 asset topic; Horizon records these`)
     }
-  } else {
-    return null
+    return false
   }
+  const minimum = name === 'transfer' ? 3 : 2
+  if (topics.length < minimum || first === undefined || (name === 'transfer' && second === undefined)) {
+    throw shapeError(id, `${name} event is missing an address topic`)
+  }
+  assertAddress(first, id)
+  if (second !== undefined) assertAddress(second, id)
+  return true
+}
 
-  return {
-    id: ev.id,
-    contractId: ev.contractId,
-    topics: ev.topic,
-    amount,
-    toMuxedId,
-    ledger: ev.ledger,
-    txHash: null, // RPC getEvents does not return txHash directly; enrich separately.
-    occurredAt: new Date(ev.ledgerClosedAt),
+function shapeError(id: string, message: string): UnknownEventError {
+  const event: RawContractEvent = {
+    id,
+    contractId: '',
+    topics: [],
+    amount: 0n,
+    ledger: 0,
+    txHash: null,
+    occurredAt: new Date(0),
   }
+  return new UnknownEventError(event, message)
+}
+
+function assertAddress(value: string, id: string): void {
+  if (/^[GC][A-Z2-7]{55}$/.test(value) || /^M[A-Z2-7]{68}$/.test(value)) return
+  throw shapeError(id, `event has an unreadable address topic: ${value}`)
+}
+
+/** Movements carry G... accounts even when the RPC topic was M.... */
+function baseAccount(value: string): string {
+  if (!value.startsWith('M')) return value
+  try {
+    return parseMuxedAddress(value).account
+  } catch {
+    return value
+  }
+}
+
+function chunk<T>(values: readonly T[], size: number): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < values.length; i += size) out.push([...values.slice(i, i + size)])
+  return out
 }
