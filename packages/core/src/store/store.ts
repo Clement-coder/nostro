@@ -97,6 +97,8 @@ export interface AccountOpeningQuery {
 }
 
 export interface ExpectationQuery {
+  /** Inclusive upper bound. Excludes expectations without an expiry. */
+  readonly expiresBefore?: Date
   readonly tenantId: string
   /** Restrict to these ids; an empty list matches no expectations. */
   readonly ids?: readonly string[]
@@ -314,6 +316,8 @@ export interface StoreReader extends JournalReader {
  * default isolation level.
  */
 export interface StoreTx extends StoreReader, JournalTx {
+  /** Lock the invoice before checking its state for a write. */
+  getExpectation(tenantId: string, id: string, lock?: boolean): Promise<Expectation | null>
   insertEntity(entity: NewEntity): Promise<Entity>
   assignAccountEntity(assignment: NewAccountEntity): Promise<AccountEntity>
   linkInternalTransfer(link: NewInternalTransferLink): Promise<InternalTransferLink>

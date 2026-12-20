@@ -107,6 +107,7 @@ import {
   amendExpectationRecord,
   checkAllocation,
   checkCancel,
+  closeExpiry,
   checkCursorValue,
   checkDisposition,
   checkJournalEntry,
@@ -372,6 +373,7 @@ class MysqlReader implements StoreReader {
       .add((p) => `asset = ${p}`, q.asset)
       .add((p) => `direction = ${p}`, q.direction)
       .in((p) => `status IN (${p})`, q.status)
+      .add((p) => `expires_at <= ${p}`, q.expiresBefore)
       .add((p) => `muxed_id = ${p}`, q.muxedId === undefined ? undefined : q.muxedId.toString())
       .add((p) => `seq > ${p}`, q.afterSeq)
     const sql = `SELECT * FROM ${this.s}.expectations${w} ORDER BY seq${w.limit(q.limit)}`
@@ -913,13 +915,19 @@ class MysqlTx extends MysqlReader implements StoreTx {
     return movement
   }
 
-  private async lockExpectation(tenantId: string, id: string): Promise<Expectation> {
+  override async getExpectation(tenantId: string, id: string, lock = false): Promise<Expectation | null> {
+    if (!lock) return super.getExpectation(tenantId, id)
     const [row] = await this.run<ExpectationRow>(
       `SELECT * FROM ${this.s}.expectations WHERE tenant_id = ? AND id = ? FOR UPDATE`,
       [tenantId, id],
     )
-    if (row === undefined) throw new NotFoundError('expectation', id)
-    return toExpectation(row)
+    return row === undefined ? null : toExpectation(row)
+  }
+
+  private async lockExpectation(tenantId: string, id: string): Promise<Expectation> {
+    const e = await this.getExpectation(tenantId, id, true)
+    if (!e) throw new NotFoundError('expectation', id)
+    return e
   }
 
   override async getMovement(tenantId: string, id: string): Promise<Movement | null> {
@@ -1708,6 +1716,7 @@ class MysqlTx extends MysqlReader implements StoreTx {
     const [row] = await this.run<ExpectationRow>(`SELECT * FROM ${this.s}.expectations WHERE id = ?`, [id])
     const next = toExpectation(row!)
     await this.emit(expectationChanged(next, null))
+    await closeExpiry(this, e, next.status)
     return next
   }
 
@@ -1763,6 +1772,7 @@ class MysqlTx extends MysqlReader implements StoreTx {
       )
     }
     await this.emit(expectationAmended(saved, e, reason))
+    await closeExpiry(this, e, saved.status, saved.expiresAt)
     return saved
   }
 
@@ -1796,6 +1806,7 @@ class MysqlTx extends MysqlReader implements StoreTx {
       const [updated] = await this.run<ExpectationRow>(`SELECT * FROM ${this.s}.expectations WHERE id = ?`, [e.id])
       await this.emit(expectationChanged(toExpectation(updated!), allocation))
     }
+    await closeExpiry(this, e, status)
     return allocation
   }
 

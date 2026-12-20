@@ -952,6 +952,16 @@ PRIMARY KEY (tenant_id, destination)
     CREATE INDEX IF NOT EXISTS exceptions_tenant_seq ON exceptions (tenant_id, seq);
     CREATE INDEX IF NOT EXISTS journal_entries_tenant_seq ON journal_entries (tenant_id, seq);
   `,
+  `
+    UPDATE exceptions SET evidence = json_set(evidence, '$.expiresAt',
+      (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', expires_at / 1000.0, 'unixepoch')
+       FROM expectations WHERE id = exceptions.expectation_id AND tenant_id = exceptions.tenant_id))
+      WHERE code = 'EXPECTATION_EXPIRED';
+    DROP INDEX exceptions_expiry_once;
+    CREATE UNIQUE INDEX exceptions_expiry_once ON exceptions (tenant_id, expectation_id)
+      WHERE code = 'EXPECTATION_EXPIRED' AND status = 'open';
+    CREATE INDEX expectations_expiry ON expectations (tenant_id, status, expires_at);
+  `,
 ]
 
 export const SCHEMA_LISTS = {
