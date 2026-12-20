@@ -279,3 +279,7 @@ Generation records its last period transactionally. Amending metadata preserves 
 schedule identity. When identifiers tie within one schedule, the oldest unpaid period
 wins. Excess stays an overpayment and a fully paid schedule yields a duplicate.
 Ties across schedules still require review.
+
+### Allocation reversals
+
+Run `nostro reverse <allocation-id> --reason "wrong invoice"` or POST a JSON reason to `/v1/allocations/:id/reverse`. The invoice reopens and the entire unexplained balance returns to manual review as PARTIAL_UNRESOLVED. Use apply to select the correct invoice. Refunded payments and prohibited journal entries cannot be reversed.

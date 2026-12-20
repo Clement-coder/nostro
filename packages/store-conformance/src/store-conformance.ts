@@ -38,7 +38,7 @@ import {
   normalizeReference,
   postJournal,
   applyMovement, rematch,
-  reconcile,
+  reconcile, reverseAllocation,
   rewindConsumer,
   sweepExpectations,
   generateExpectations,
@@ -1624,6 +1624,58 @@ export function describeStoreConformance(
         await expect(
           rewindConsumer(store, { tenantId: T, consumer: 'webhook', expectedSeq: events[0]!.seq, toSeq: 0, actor: 'x', at: AT }),
         ).rejects.toBeInstanceOf(EventHistoryPrunedError)
+      })
+    })
+
+    describe('allocation reversals', () => {
+      for (const mode of ['automatic', 'manual', 'partial'] as const) {
+        it('reverses a ' + mode + ' payment and permits reassignment', async () => {
+          const wrong = await expect10('WRONG')
+          const m = await record({
+            amount: usdc('10'), ...(mode === 'automatic' ? { memo: { type: 'text' as const, value: wrong.reference } } : {}),
+          })
+          await reconcile({ store, tenantId: T })
+          const apply = (expectationId: string) => applyMovement({
+            store, tenantId: T, movementId: m.id, allocations: [{ expectationId }], note: 'correct invoice',
+          })
+          if (mode !== 'automatic') {
+            await applyMovement({ store, tenantId: T, movementId: m.id, note: 'initial',
+              allocations: [{ expectationId: wrong.id, amount: usdc(mode === 'partial' ? '4' : '10') }] })
+          }
+          const query = { tenantId: T, movementId: m.id }
+          const [a] = await store.listAllocations(query)
+          const reverse = () => reverseAllocation({ store, tenantId: T, allocationId: a!.id, reason: 'wrong invoice' })
+          await reverse()
+          await expect(reverse()).rejects.toBeInstanceOf(ConstraintError)
+          expect(await store.listAllocations(query)).toEqual([])
+          expect(await store.listAllocations({ ...query, includeReversed: true })).toMatchObject([{ reversalReason: 'wrong invoice' }])
+          expect((await store.getExpectation(T, wrong.id))?.status).toBe('open')
+          expect(await store.listExceptions({ ...query, status: 'open' })).toMatchObject([
+            { code: 'PARTIAL_UNRESOLVED', amount: m.amount },
+          ])
+          expect((await reconcile({ store, tenantId: T })).processed).toBe(0)
+          expect((await doctor({ store, tenantId: T })).findings).toEqual([])
+          const target = mode === 'manual' ? wrong : await expect10('RIGHT')
+          await apply(target.id)
+          expect(await store.listAllocations(query)).toMatchObject([{ expectationId: target.id }])
+          expect((await doctor({ store, tenantId: T })).findings).toEqual([])
+        })
+      }
+
+      it('serializes reversal against an allocation to the same invoice', async () => {
+        const e = await expect10('RACE')
+        const m = await record({ memo: { type: 'text', value: 'RACE' }, amount: usdc('10') })
+        await reconcile({ store, tenantId: T })
+        const [a] = await store.listAllocations({ tenantId: T, movementId: m.id })
+        const other = await record({ amount: usdc('10') })
+        const [reverse] = await Promise.allSettled([
+          reverseAllocation({ store, tenantId: T, allocationId: a!.id, reason: 'wrong payer' }),
+          applyMovement({ store, tenantId: T, movementId: other.id, allocations: [{ expectationId: e.id }], note: 'right payer' }),
+        ])
+        expect(reverse.status).toBe('fulfilled')
+        const live = await store.listAllocations({ tenantId: T, expectationId: e.id })
+        expect(live.length).toBeLessThanOrEqual(1)
+        expect((await store.getExpectation(T, e.id))?.status).toBe(live.length ? 'settled' : 'open')
       })
     })
 

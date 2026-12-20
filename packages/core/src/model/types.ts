@@ -296,6 +296,8 @@ export interface ExpectationChanges {
 }
 
 export interface Allocation {
+  readonly reversedAt?: Date | null
+  readonly reversalReason?: string | null
   readonly id: string
   readonly tenantId: string
   readonly movementId: string

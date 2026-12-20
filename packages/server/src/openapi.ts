@@ -303,6 +303,21 @@ export function buildOpenApi() {
           responses: { '200': ok('ExpectationDetail'), '404': problem('No such expectation in this tenant (`not_found`).'), ...errors },
         },
       },
+      '/v1/allocations/{id}/reverse': {
+        post: {
+          operationId: 'reverseAllocation',
+          summary: 'Reverse an allocation and reopen its payment for review',
+          parameters: [idParam('allocation')],
+          requestBody: { required: true, content: { 'application/json': { schema: ref('CancelExpectationBody') } } },
+          responses: {
+            '200': ok('ReversedAllocation'),
+            '404': problem('Unknown allocation.'),
+            '409': problem('Already reversed, refunded or accounting period closed.'),
+            '422': problem('A reversal reason is required.'),
+            ...errors,
+          },
+        },
+      },
       '/v1/expectations/{id}/cancel': {
         post: {
           operationId: 'cancelExpectation',
@@ -588,6 +603,7 @@ export function buildOpenApi() {
       'expectation.partially_paid': webhookOp('expectation.partially_paid', 'ExpectationPartiallyPaidEvent', 'An allocation part-paid an expectation'),
       'expectation.settled': webhookOp('expectation.settled', 'ExpectationSettledEvent', 'An allocation paid an expectation in full'),
       'expectation.cancelled': webhookOp('expectation.cancelled', 'ExpectationCancelledEvent', 'An expectation was cancelled'),
+      'allocation.reversed': webhookOp('allocation.reversed', 'AllocationReversedEvent', 'A payment allocation was reversed'),
       'expectation.amended': webhookOp('expectation.amended', 'ExpectationAmendedEvent', 'An expectation was amended'),
       'exception.opened': webhookOp('exception.opened', 'ExceptionOpenedEvent', 'An exception was opened'),
       'exception.resolved': webhookOp('exception.resolved', 'ExceptionResolvedEvent', 'An exception was resolved'),

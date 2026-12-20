@@ -121,6 +121,7 @@ import {
   eventCursorKey,
   amendExpectationRecord,
   checkAllocation,
+  allocationReversed, reversalInputs,
   checkCancel,
   closeExpiry,
   checkCursorValue,
@@ -378,6 +379,7 @@ const toAllocation = (r: Row): Allocation =>
     movementId: r.movement_id as string,
     expectationId: r.expectation_id as string,
     amount: money(r.amount, r.asset, r.decimals),
+    ...(r.reversed_at == null ? {} : { reversedAt: date(r.reversed_at), reversalReason: r.reversal_reason as string }),
     strategy: r.strategy as string,
     score: r.score as number | null,
     decision: r.decision == null ? null : (JSON.parse(r.decision as string) as DecisionSnapshot),
@@ -645,11 +647,12 @@ w.add('tenant_id = ?', query.tenantId)
   async listAllocations(q: AllocationQuery): Promise<Allocation[]> {
     const w = new Where()
       .add('tenant_id = ?', q.tenantId)
+      .add('id = ?', q.id)
       .add('movement_id = ?', q.movementId)
       .in('movement_id', q.movementIds)
       .add('expectation_id = ?', q.expectationId)
       .in('expectation_id', q.expectationIds)
-    return this.all(`SELECT * FROM allocations${w} ORDER BY seq`, w.params).map(toAllocation)
+    return this.all(`SELECT * FROM allocations${w}${q.includeReversed ? '' : ' AND reversed_at IS NULL'} ORDER BY seq`, w.params).map(toAllocation)
   }
 
   async sumAllocations(q: SumAllocationsQuery): Promise<Map<string, bigint>> {
@@ -1578,6 +1581,19 @@ class SqliteTx extends SqliteReader implements StoreTx {
     this.emit(expectationAmended(saved, e, reason))
     await closeExpiry(this, e, saved.status, saved.expiresAt)
     return saved
+  }
+
+  async reverseAllocation(tenantId: string, id: string, reason: string): Promise<Allocation> {
+    const { movement, allocation } = await reversalInputs(this, tenantId, id, reason)
+    const e = this.expectation(tenantId, allocation.expectationId)
+    const now = this.now()
+    this.db.prepare(`UPDATE allocations SET reversed_at = ?, reversal_reason = ? WHERE tenant_id = ? AND id = ? AND reversed_at IS NULL`).run(now.getTime(), reason, tenantId, id)
+    const remaining = await this.listAllocations({ tenantId, expectationId: e.id })
+    const status = remaining.length ? 'partially_paid' : 'open'
+    this.db.prepare(`UPDATE expectations SET status = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`).run(status, now.getTime(), tenantId, e.id)
+    const reversed = { ...allocation, reversedAt: now, reversalReason: reason }
+    this.emit(allocationReversed(reversed, { ...e, status, updatedAt: now }, movement))
+    return reversed
   }
 
   async allocate(n: NewAllocation): Promise<Allocation> {

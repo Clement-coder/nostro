@@ -76,6 +76,7 @@ const EVENT_TYPES = [
   'expectation.partially_paid',
   'expectation.settled',
   'expectation.cancelled',
+  'allocation.reversed',
   'expectation.amended',
   'exception.opened',
   'exception.resolved',
@@ -969,6 +970,55 @@ PRIMARY KEY (tenant_id, destination)
     ALTER TABLE schedules ADD COLUMN expires_after_days INTEGER;
     ALTER TABLE schedules ADD COLUMN generated_through INTEGER;
     UPDATE expectations SET schedule_id = json_extract(metadata, '$.scheduleId'), schedule_period = json_extract(metadata, '$.schedulePeriod');
+  `,
+  `
+    ALTER TABLE allocations RENAME TO old_allocations;
+    CREATE TABLE allocations (
+      seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+      id             TEXT NOT NULL UNIQUE,
+      tenant_id      TEXT NOT NULL,
+      movement_id    TEXT NOT NULL REFERENCES movements (id),
+      expectation_id TEXT NOT NULL REFERENCES expectations (id),
+      asset          TEXT NOT NULL,
+      decimals       INTEGER NOT NULL,
+      amount         TEXT NOT NULL ${positive('amount')},
+      strategy       TEXT NOT NULL,
+      score          REAL CHECK (score BETWEEN 0 AND 1),
+      created_at     INTEGER NOT NULL,
+      decision       TEXT CHECK (decision IS NULL OR json_valid(decision)),
+      reversed_at    INTEGER,
+      reversal_reason TEXT,
+      CHECK ((reversed_at IS NULL) = (reversal_reason IS NULL))
+    );
+    INSERT INTO allocations (seq, id, tenant_id, movement_id, expectation_id, asset, decimals, amount, strategy, score, created_at, decision)
+      SELECT seq, id, tenant_id, movement_id, expectation_id, asset, decimals, amount, strategy, score, created_at, decision FROM old_allocations;
+    DROP TABLE old_allocations;
+    CREATE INDEX allocations_expectation ON allocations (expectation_id);
+    CREATE UNIQUE INDEX allocations_unique ON allocations (movement_id, expectation_id) WHERE reversed_at IS NULL;
+    CREATE TABLE events_new (
+      seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+      id         TEXT NOT NULL UNIQUE,
+      tenant_id  TEXT NOT NULL,
+      type       TEXT NOT NULL CHECK (type IN (${list(EVENT_TYPES)})),
+      subject_id TEXT NOT NULL,
+      payload    TEXT NOT NULL CHECK (json_valid(payload)),
+      created_at INTEGER NOT NULL
+    );
+    INSERT INTO events_new (seq, id, tenant_id, type, subject_id, payload, created_at)
+      SELECT seq, id, tenant_id, type, subject_id, payload, created_at FROM events;
+    DROP TABLE events;
+    ALTER TABLE events_new RENAME TO events;
+    CREATE INDEX events_tenant ON events (tenant_id, seq);
+    CREATE TRIGGER events_no_update BEFORE UPDATE ON events
+      BEGIN SELECT RAISE(ABORT, 'the event log is append-only'); END;
+    CREATE TRIGGER events_no_delete BEFORE DELETE ON events
+      WHEN nostro_event_prune_allowed() = 0 AND nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'the event log is append-only'); END;
+    INSERT INTO sqlite_sequence (name, seq)
+      SELECT 'events', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'events');
+    UPDATE sqlite_sequence
+       SET seq = max(seq, (SELECT coalesce(max(pruned_through), 0) FROM event_prune_state))
+     WHERE name = 'events';
   `,
 ]
 

@@ -1223,6 +1223,40 @@
       "usage": "<exception-id> (--apply <reference[=amount]>... | --ignore | --close) --note <why> [options] | --file <decisions.csv> [--mode atomic|row] [options]"
     },
     {
+      "name": "reverse",
+      "options": {
+        "api": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "summary": "Reverse an allocation and return the payment to review",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "<allocation-id> --reason <why> [options]"
+    },
+    {
       "name": "review",
       "options": {
         "api": {

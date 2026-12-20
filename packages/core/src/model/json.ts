@@ -88,6 +88,8 @@ export interface ExpectationJson {
 }
 
 export interface AllocationJson {
+  readonly reversedAt?: string | null
+  readonly reversalReason?: string | null
   readonly id: string
   readonly movementId: string
   readonly expectationId: string
@@ -204,6 +206,7 @@ export function allocationJson(a: Allocation): AllocationJson {
     expectationId: a.expectationId,
     amount: a.amount.toString(),
     asset: a.amount.asset,
+    ...(a.reversedAt ? { reversedAt: a.reversedAt.toISOString(), reversalReason: a.reversalReason ?? null } : {}),
     strategy: a.strategy,
     score: a.score,
     decision: a.decision ?? null,
@@ -378,6 +381,7 @@ export function allocationFromJson(j: AllocationJson, tenantId = ''): Allocation
     movementId: j.movementId,
     expectationId: j.expectationId,
     amount: moneyFromJson(j.amount, j.asset),
+    ...(j.reversedAt ? { reversedAt: new Date(j.reversedAt), reversalReason: j.reversalReason ?? null } : {}),
     strategy: j.strategy,
     score: j.score,
     decision: j.decision ?? null,
