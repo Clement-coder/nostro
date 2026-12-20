@@ -39,7 +39,7 @@ import {
   getConsumerStatus,
   normalizeReference,
   postJournal,
-  applyMovement, rematch,
+  applyMovement, poolAsset, rematch,
   reconcile, reverseAllocation,
   rewindConsumer,
   sweepExpectations,
@@ -153,6 +153,15 @@ export function describeStoreConformance(
         expect(read!.amount.raw).toBe(2n ** 62n + 1n)
         expect(read!.muxedId).toBe(muxedId)
         expect(read!.memo).toEqual({ type: 'id', value: muxedId })
+      })
+
+      it('stores and reads liquidity pool share assets at seven decimals', async () => {
+        const shares = poolAsset('a'.repeat(64))
+        const saved = await record({ amount: Money.parse('4.2500001', shares) })
+        const read = await store.getMovement(T, saved.id)
+        expect(read?.amount.asset).toBe(shares)
+        expect(read?.amount.decimals).toBe(7)
+        expect(read?.amount.toString()).toBe('4.2500001')
       })
 
       it('deduplicates a re-delivery within a batch and across transactions', async () => {

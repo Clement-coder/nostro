@@ -209,7 +209,7 @@ export const expectationBody = {
     reference: { type: 'string', minLength: 1, maxLength: 256, description: 'Yours, unique within the tenant.' },
     account: { type: 'string', pattern: ACCOUNT },
     amount: { type: 'string', pattern: AMOUNT, description: 'A decimal string, never a JSON number; never rounded.' },
-    asset: { type: 'string', minLength: 1, description: '`native` (the default) or `CODE:ISSUER`.' },
+    asset: { type: 'string', minLength: 1, description: '`native`, `CODE:ISSUER`, `contract:C...`, or `pool:<64 lowercase hex>`.' },
     direction: { enum: ['credit', 'debit'] },
     muxedId: { anyOf: [{ type: 'string', pattern: UINT64 }, { const: 'issue' }] },
     memo: {
@@ -377,7 +377,7 @@ export const manualJournalLine = {
     role: { enum: [...LINE_ROLES] },
     side: { enum: ['debit', 'credit'] },
     amount: { type: 'string', pattern: AMOUNT, description: 'A decimal string, never a JSON number; never rounded.' },
-    asset: { type: 'string', minLength: 1, description: '`native` (the default) or `CODE:ISSUER`.' },
+    asset: { type: 'string', minLength: 1, description: '`native`, `CODE:ISSUER`, `contract:C...`, or `pool:<64 lowercase hex>`.' },
   },
 } as const
 

@@ -318,7 +318,7 @@ describe('nostro open', () => {
     await after.close()
   })
 
-  it('refuses pool shares rather than silently dropping them', async () => {
+  it('opens pool shares as seven-decimal balances', async () => {
     const h = new FakeHorizon()
     h.latestLedger = 100
     h.accounts.set(A, {
@@ -326,11 +326,15 @@ describe('nostro open', () => {
       last_modified_ledger: 100,
       balances: [
         { balance: '10', asset_type: 'native' },
-        { balance: '1', asset_type: 'liquidity_pool_shares', liquidity_pool_id: 'pool-1' },
+        { balance: '1.2500000', asset_type: 'liquidity_pool_shares', liquidity_pool_id: 'a'.repeat(64) },
       ],
     })
-    const run = await nostro(await migrated(), argv, { fetch: h.fetch })
-    expect(run.code).toBe(2)
-    expect(run.stderr).toContain('liquidity pool shares')
+    const cwd = await migrated()
+    const run = await nostro(cwd, argv, { fetch: h.fetch })
+    expect(run.code).toBe(0)
+    const opened = new SqliteStore({ filename: join(cwd, 'nostro.db') })
+    const entries = await opened.listJournalEntries({ tenantId: 'default' })
+    expect(entries.flatMap(e => e.lines.map(l => l.amount.asset))).toContain(`pool:${'a'.repeat(64)}`)
+    await opened.close()
   })
 })

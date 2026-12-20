@@ -208,6 +208,14 @@ describe('expectations', () => {
     expect((await app.inject({ url: '/v1/expectations/nope', headers: auth() })).statusCode).toBe(404)
   })
 
+  it('accepts liquidity pool share assets in expectation requests', async () => {
+    const app = server(new MemoryStore())
+    const pool = `pool:${'a'.repeat(64)}`
+    const response = await post(app, { reference: 'POOL', account: A, amount: '1.25', asset: pool })
+    expect(response.statusCode).toBe(201)
+    expect(response.json()).toMatchObject({ asset: pool, amount: '1.2500000' })
+  })
+
   it('accepts a hash memo, and refuses one that is not 64 lowercase hex', async () => {
     const app = server(new MemoryStore())
     const hash = 'a'.repeat(64)
@@ -290,7 +298,7 @@ describe('expectations', () => {
     for (const [body, detail] of [
       [{ ...ok, amount: '1.00000001' }, 'refusing to round'],
       [{ ...ok, amount: '0' }, 'amount: must be positive'],
-      [{ ...ok, asset: 'USDC' }, 'asset must be "native" or CODE:ISSUER'],
+      [{ ...ok, asset: 'USDC' }, 'asset must be "native", CODE:ISSUER'],
       [{ ...ok, memo: { type: 'text', value: 'x'.repeat(29) } }, '28 bytes'],
       [{ ...ok, memo: { type: 'id', value: 'seven' } }, 'whole number'],
       [{ ...ok, memo: { type: 'id', value: '18446744073709551616' } }, 'memo.value must be below 2^64'],

@@ -9,6 +9,7 @@ import {
   isSameCodeDifferentIssuer,
   issuerOf,
   parseAsset,
+  poolAsset,
 } from '../src/money/index.js'
 
 const CIRCLE = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN'
@@ -40,6 +41,14 @@ describe('asset', () => {
   it('exposes the issuer only for non-native assets', () => {
     expect(issuerOf(USDC)).toBe(CIRCLE)
     expect(issuerOf(NATIVE)).toBeNull()
+  })
+
+  it('parses pool share assets without treating them as classic assets', () => {
+    const pool = poolAsset('a'.repeat(64))
+    expect(parseAsset(pool)).toBe(pool)
+    expect(issuerOf(pool)).toBeNull()
+    expect(isSameCodeDifferentIssuer(pool, asset('pool', CIRCLE))).toBe(false)
+    expect(() => parseAsset(`pool:${'A'.repeat(64)}`)).toThrow(InvalidAssetError)
   })
 })
 

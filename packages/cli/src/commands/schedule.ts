@@ -8,7 +8,7 @@ import { json, table, write } from '../io.js'
 
 function assetOf(raw: string): AssetId {
   if (raw === 'native' || raw.toUpperCase() === 'XLM') return NATIVE
-  try { return parseAsset(raw) } catch { throw new UsageError(`--asset must be native (or XLM) or CODE:ISSUER, not ${JSON.stringify(raw)}.`) }
+  try { return parseAsset(raw) } catch { throw new UsageError(`--asset must be native (or XLM), CODE:ISSUER, contract:C..., or pool:<64 lowercase hex>, not ${JSON.stringify(raw)}.`) }
 }
 
 function parseCadence(raw: string): NewSchedule['cadence'] {
@@ -33,7 +33,7 @@ const create: Command = {
 Options:
   --account <G...>    Destination account
   --amount <amount>   Amount
-  --asset <asset>     native (default) or CODE:ISSUER
+  --asset <asset>     native, CODE:ISSUER, contract:C..., or pool:<64 lowercase hex>
   --direction <dir>   credit (default) or debit
   --cadence <c>       daily, weekly:<0-6>, monthly:<1-31>
   --start-at <date>   Start date/time (UTC recommended)
@@ -134,7 +134,7 @@ Subcommands:
 Options for create:
   --account <G...>    Destination account
   --amount <amount>   Amount
-  --asset <asset>     native (default) or CODE:ISSUER
+  --asset <asset>     native, CODE:ISSUER, contract:C..., or pool:<64 lowercase hex>
   --direction <dir>   credit (default) or debit
   --cadence <c>       daily, weekly:<0-6>, monthly:<1-31>
   --start-at <date>   First period's date

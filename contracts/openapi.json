@@ -3342,7 +3342,7 @@
                     "type": "string"
                   },
                   "asset": {
-                    "description": "`native` (the default) or `CODE:ISSUER`.",
+                    "description": "`native`, `CODE:ISSUER`, `contract:C...`, or `pool:<64 lowercase hex>`.",
                     "minLength": 1,
                     "type": "string"
                   },
@@ -6837,7 +6837,7 @@
                       "type": "string"
                     },
                     "asset": {
-                      "description": "`native` (the default) or `CODE:ISSUER`.",
+                      "description": "`native`, `CODE:ISSUER`, `contract:C...`, or `pool:<64 lowercase hex>`.",
                       "minLength": 1,
                       "type": "string"
                     },
@@ -7250,7 +7250,7 @@
                         "type": "string"
                       },
                       "asset": {
-                        "description": "`native` (the default) or `CODE:ISSUER`.",
+                        "description": "`native`, `CODE:ISSUER`, `contract:C...`, or `pool:<64 lowercase hex>`.",
                         "minLength": 1,
                         "type": "string"
                       },
@@ -8355,7 +8355,7 @@
                             "type": "string"
                           },
                           "asset": {
-                            "description": "`native` (the default) or `CODE:ISSUER`.",
+                            "description": "`native`, `CODE:ISSUER`, `contract:C...`, or `pool:<64 lowercase hex>`.",
                             "minLength": 1,
                             "type": "string"
                           },

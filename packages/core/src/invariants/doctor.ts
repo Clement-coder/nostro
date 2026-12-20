@@ -12,6 +12,7 @@
  */
 import type { Disposition, JournalEntry, Movement } from '../model/index.js'
 import { Money } from '../money/index.js'
+import { isPoolAsset } from '../money/index.js'
 import type { AssetId } from '../money/index.js'
 import type { Store, StoreReader } from '../store/index.js'
 import { sumAmounts } from '../store/index.js'
@@ -68,6 +69,7 @@ async function recordsOf(reader: StoreReader, tenantId: string, movement: Moveme
     allocations: await reader.listAllocations({ tenantId, movementId }),
     exceptions: await reader.listExceptions({ tenantId, movementId }),
     entries: await reader.listJournalEntries({ tenantId, movementId }),
+    poolOperation: isPoolAsset(movement.amount.asset) || (movement.operationId !== null && (await reader.listMovements({tenantId, account: movement.account})).some(m => m.network === movement.network && m.operationId === movement.operationId && isPoolAsset(m.amount.asset))),
   }
 }
 
@@ -82,7 +84,7 @@ export async function doctor(options: DoctorOptions): Promise<DoctorReport> {
   // First, so the movements it catches up are checked below too.
   const balances = options.attest === undefined ? null : await attestBalances({ store, tenantId, ...options.attest })
   for (const c of balances ?? []) {
-    if (c.status === 'match' || c.status === 'issuer' || c.status === 'supply_match') continue
+    if (c.status === 'match' || c.status === 'issuer' || c.status === 'supply_match' || c.status === 'not_attested') continue
     if (c.status === 'supply_mismatch') {
       findings.push({
         invariant: 'I2',
@@ -159,6 +161,7 @@ export async function doctor(options: DoctorOptions): Promise<DoctorReport> {
         allocations: allocationsByMovement.get(m.id) ?? [],
         exceptions: exceptionsByMovement.get(m.id) ?? [],
         entries: entriesByMovement.get(m.id) ?? [],
+        poolOperation: isPoolAsset(m.amount.asset) || (m.operationId !== null && (await store.listMovements({tenantId, account: m.account})).some(x=>x.network === m.network && x.operationId === m.operationId && isPoolAsset(x.amount.asset))),
       })
       if (found.length > 0) {
         found = await store.transaction(async (tx) => {

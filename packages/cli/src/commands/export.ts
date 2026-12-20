@@ -305,7 +305,7 @@ Options:
                       quickbooks or xero export is split into <file>-1, <file>-2, ...
   --force             Overwrite --output (and every split file) if it exists
   --account-map <file> JSON map from nostro account codes to QuickBooks names or Xero codes
-  --commodity-map <file> JSON map from full asset ids (CODE:ISSUER) to Beancount commodities
+  --commodity-map <file> JSON map from full asset ids to Beancount commodities
   --tax-rate <name>   Xero tax rate already configured in the organisation (default "No Tax")
   --destination <name> Export, as the next numbered batch, every entry not yet sent to
                       this destination. Not with --from or --to. csv, quickbooks, xero

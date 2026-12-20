@@ -36,6 +36,7 @@ import { decide } from './engine.js'
 import { snapshotDecision } from './decisions.js'
 import type { Candidate } from './types.js'
 import { normalizeReference } from './reference.js'
+import { isPoolAsset } from '../money/index.js'
 
 export interface ReconcileOptions extends DecideOptions, PostOptions {
   readonly store: Store
@@ -215,6 +216,36 @@ async function candidatesFor(tx: StoreTx, movement: Movement, cache?: Expectatio
 type Outcome = 'allocated' | 'partial' | 'ignored' | 'skipped' | ExceptionCode
 
 const INTERNAL_TRANSFER_REASON = 'internal transfer between watched accounts'
+const POOL_REASON = 'liquidity pool'
+
+/**
+ * A pool deposit, withdrawal or revocation (issue #174): when any movement of
+ * the operation is in pool shares, every movement of it is ignored with the
+ * reason `liquidity pool` and posted against the conversion role. None of them
+ * reaches matching or opens an exception. Returns the ids it decided, or null.
+ */
+async function recognisePoolOperation(
+  tx: StoreTx,
+  movement: Movement,
+  options: ReconcileOptions,
+): Promise<{ ids: string[]; posted: number } | null> {
+  const tenantId = movement.tenantId
+  const group = movement.operationId === null
+    ? [movement]
+    : (await tx.listMovements({ tenantId, account: movement.account })).filter(
+        (m) => m.network === movement.network && m.operationId === movement.operationId,
+      )
+  if (!group.some((m) => isPoolAsset(m.amount.asset))) return null
+  const ids: string[] = []
+  let posted = 0
+  for (const m of group) {
+    if (m.disposition !== 'pending') continue
+    await tx.setDisposition(tenantId, m.id, 'ignored', POOL_REASON)
+    ids.push(m.id)
+    if ((await postMovement(tx, tenantId, m.id, options)) !== null) posted++
+  }
+  return { ids, posted }
+}
 
 async function recogniseInternalTransfer(
   tx: StoreTx,
@@ -273,10 +304,12 @@ async function reconcileOne(
   id: string,
   options: ReconcileOptions,
   cache?: ExpectationCache,
-): Promise<{ outcome: Outcome; posted: number }> {
+): Promise<{ outcome: Outcome; posted: number; group?: readonly string[] }> {
   await cache?.sync(tx)
   const movement = await tx.getMovement(tenantId, id)
   if (movement === null || movement.disposition !== 'pending') return { outcome: 'skipped', posted: 0 }
+  const pool = await recognisePoolOperation(tx, movement, options)
+  if (pool !== null) return { outcome: 'ignored', posted: pool.posted, group: pool.ids }
   const internal = await recogniseInternalTransfer(tx, movement, options, cache)
   if (internal !== null) return { outcome: 'ignored', posted: internal }
 
@@ -347,12 +380,14 @@ export async function reconcile(options: ReconcileOptions): Promise<ReconcileRep
   let journalEntries = 0
   const exceptions: Partial<Record<ExceptionCode, number>> = {}
   const errors: { movementId: string; error: Error }[] = []
+  const handledByGroup = new Set<string>()
 
   const cache = new ExpectationCache(tenantId)
 
   for (const { id } of pending) {
+    if (handledByGroup.has(id)) continue
     try {
-      let result: { outcome: Outcome; posted: number }
+      let result: { outcome: Outcome; posted: number; group?: readonly string[] }
       try {
         result = await store.transaction((tx) => reconcileOne(tx, tenantId, id, options, cache))
       } catch (err) {
@@ -364,6 +399,11 @@ export async function reconcile(options: ReconcileOptions): Promise<ReconcileRep
         }
       }
       journalEntries += result.posted
+      if (result.group !== undefined) {
+        // A pool operation decides its other movements too; count each once.
+        for (const other of result.group) if (other !== id) handledByGroup.add(other)
+        counts.ignored += result.group.filter((other) => other !== id).length
+      }
       if (result.outcome in counts) counts[result.outcome as keyof typeof counts] += 1
       else exceptions[result.outcome as ExceptionCode] = (exceptions[result.outcome as ExceptionCode] ?? 0) + 1
     } catch (err) {

@@ -2,7 +2,7 @@
 import type { AssetId, Expectation, ExpectationJson, Memo, Money } from '@nostro-labs/nostro'
 import { NATIVE, expectationJson } from '@nostro-labs/nostro'
 
-/** `XLM` for the native asset, else the full `CODE:ISSUER`: a code alone is not an asset. */
+/** `XLM` for native, the pool id for pool shares, else the full `CODE:ISSUER`. */
 export const assetLabel = (asset: AssetId): string => (asset === NATIVE ? 'XLM' : asset)
 
 export const money = (m: Money): string => `${m.toString()} ${assetLabel(m.asset)}`
