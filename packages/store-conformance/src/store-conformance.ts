@@ -41,6 +41,7 @@ import {
   reconcile,
   rewindConsumer,
   sweepExpectations,
+  generateExpectations,
 } from '@nostro-labs/nostro'
 import type { ConformanceOptions } from './contract.js'
 import { assertContractVersion } from './contract.js'
@@ -1676,6 +1677,38 @@ export function describeStoreConformance(
     })
 
     describe('schedules', () => {
+      it('settles September through November in order for one fixed memo', async () => {
+        const memo = { type: 'text' as const, value: 'SUB-42' }
+        await store.transaction(tx => tx.insertSchedule(schedule({
+          referencePattern: 'SUB-42-{period}', memo, payers: [], amount: usdc('10'),
+          startAt: new Date('2026-09-01'),
+        })))
+        await generateExpectations({ store, tenantId: T, until: new Date('2026-11-30') })
+        for (const period of ['2026-09', '2026-10', '2026-11']) {
+          await record({ memo, amount: usdc('10') })
+          expect((await reconcile({ store, tenantId: T })).allocated).toBe(1)
+          expect((await store.getExpectationByReference(T, 'SUB-42-' + period))?.status).toBe('settled')
+        }
+        expect(await store.listExceptions({ tenantId: T })).toEqual([])
+      })
+
+      it('claims each month once and clamps day 31 in leap February', async () => {
+        const sc = await store.transaction(tx => tx.insertSchedule(schedule({
+          referencePattern: 'SUB-{period}', cadence: { type: 'monthly', dayOfMonth: 31 },
+          startAt: new Date('2024-01-01'), endAt: new Date('2024-03-31'),
+          dueAfterDays: 1, expiresAfterDays: 10,
+        })))
+        const generate = () => generateExpectations({ store, tenantId: T, until: new Date('2024-05-01') })
+        const runs = await Promise.all([generate(), generate()])
+        expect(runs.reduce((count, r) => count + r.created, 0)).toBe(3)
+        const rows = await store.listExpectations({ tenantId: T })
+        expect(rows.map(e => e.schedulePeriod)).toEqual(['2024-01', '2024-02', '2024-03'])
+        expect(rows[1]).toMatchObject({ scheduleId: sc.id, dueAt: new Date('2024-03-01'), expiresAt: new Date('2024-03-10') })
+        await store.transaction(tx => tx.amendExpectation(T, rows[1]!.id, { metadata: { changed: 'yes' } }, 'test'))
+        expect((await store.getExpectation(T, rows[1]!.id))?.scheduleId).toBe(sc.id)
+        expect((await generate()).created).toBe(0)
+      })
+
       const schedule = (over: Partial<NewSchedule> = {}): NewSchedule => ({
         tenantId: T,
         referencePattern: 'RENT-{YYYY}-{MM}',

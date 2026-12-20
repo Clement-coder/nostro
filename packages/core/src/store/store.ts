@@ -390,6 +390,7 @@ export interface StoreTx extends StoreReader, JournalTx {
   /** Insert multiple expectations atomically. One invalid item fails the whole batch and names its index. */
   insertExpectations(batch: readonly NewExpectation[]): Promise<Expectation[]>
   insertSchedule(schedule: NewSchedule): Promise<Schedule>
+  advanceSchedule(tenantId: string, id: string, through: Date): Promise<boolean>
   endSchedule(tenantId: string, id: string, endedAt: Date): Promise<Schedule>
 
   /**

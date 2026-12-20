@@ -721,6 +721,14 @@ export const MIGRATIONS: readonly ((s: string) => readonly string[])[] = [
        GENERATED ALWAYS AS (CASE WHEN code = 'EXPECTATION_EXPIRED' AND status = 'open' THEN expectation_id END) STORED`,
     `CREATE INDEX expectations_expiry ON ${s}.expectations (tenant_id, status, expires_at)`,
   ],
+  (s) => [
+    `ALTER TABLE ${s}.expectations ADD COLUMN schedule_id TEXT`,
+    `ALTER TABLE ${s}.expectations ADD COLUMN schedule_period TEXT`,
+    `ALTER TABLE ${s}.schedules ADD COLUMN due_after_days INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE ${s}.schedules ADD COLUMN expires_after_days INTEGER`,
+    `ALTER TABLE ${s}.schedules ADD COLUMN generated_through DATETIME(6)`,
+    `UPDATE ${s}.expectations SET schedule_id = JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.scheduleId')), schedule_period = JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.schedulePeriod'))`,
+  ],
 ]
 
 export const SCHEMA_LISTS = {

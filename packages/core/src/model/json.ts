@@ -80,6 +80,8 @@ export interface ExpectationJson {
   readonly expiresAt: string | null
   readonly status: ExpectationStatus
   readonly cancelReason: string | null
+  readonly scheduleId?: string | null
+  readonly schedulePeriod?: string | null
   readonly metadata: Readonly<Record<string, string>>
   readonly createdAt: string
   readonly updatedAt: string
@@ -188,6 +190,7 @@ export function expectationJson(e: Expectation): ExpectationJson {
     expiresAt: iso(e.expiresAt),
     status: e.status,
     cancelReason: e.cancelReason,
+    ...(e.scheduleId ? { scheduleId: e.scheduleId, schedulePeriod: e.schedulePeriod ?? null } : {}),
     metadata: { ...e.metadata },
     createdAt: e.createdAt.toISOString(),
     updatedAt: e.updatedAt.toISOString(),
@@ -251,6 +254,8 @@ export function journalEntryJson(j: JournalEntry): JournalEntryJson {
 }
 
 export interface ScheduleJson {
+  dueAfterDays: number
+  expiresAfterDays: number | null
   id: string
   referencePattern: string
   account: string
@@ -271,6 +276,8 @@ export function scheduleJson(s: Schedule): ScheduleJson {
   return {
     id: s.id,
     referencePattern: s.referencePattern,
+    dueAfterDays: s.dueAfterDays,
+    expiresAfterDays: s.expiresAfterDays,
     account: s.account,
     direction: s.direction,
     amount: s.amount.toString(),
@@ -355,6 +362,8 @@ export function expectationFromJson(j: ExpectationJson, tenantId = ''): Expectat
     expiresAt: dateOrNull(j.expiresAt),
     status: j.status,
     cancelReason: j.cancelReason,
+    scheduleId: j.scheduleId ?? null,
+    schedulePeriod: j.schedulePeriod ?? null,
     metadata: { ...j.metadata },
     fingerprintSuffix: null,
     createdAt: new Date(j.createdAt),
@@ -423,6 +432,9 @@ export function scheduleFromJson(j: ScheduleJson, tenantId = ''): Schedule {
     id: j.id,
     tenantId,
     referencePattern: j.referencePattern,
+    dueAfterDays: j.dueAfterDays ?? 0,
+    expiresAfterDays: j.expiresAfterDays ?? null,
+    generatedThrough: null,
     account: j.account,
     direction: j.direction,
     amount: moneyFromJson(j.amount, j.asset as AssetId),

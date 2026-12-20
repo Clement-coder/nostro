@@ -1286,7 +1286,13 @@
         "direction": {
           "type": "string"
         },
+        "due-after-days": {
+          "type": "string"
+        },
         "end-at": {
+          "type": "string"
+        },
+        "expires-after-days": {
           "type": "string"
         },
         "help": {
@@ -1295,6 +1301,12 @@
         },
         "json": {
           "type": "boolean"
+        },
+        "memo": {
+          "type": "string"
+        },
+        "payers": {
+          "type": "string"
         },
         "profile": {
           "type": "string"

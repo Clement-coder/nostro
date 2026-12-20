@@ -962,6 +962,14 @@ PRIMARY KEY (tenant_id, destination)
       WHERE code = 'EXPECTATION_EXPIRED' AND status = 'open';
     CREATE INDEX expectations_expiry ON expectations (tenant_id, status, expires_at);
   `,
+  `
+    ALTER TABLE expectations ADD COLUMN schedule_id TEXT;
+    ALTER TABLE expectations ADD COLUMN schedule_period TEXT;
+    ALTER TABLE schedules ADD COLUMN due_after_days INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE schedules ADD COLUMN expires_after_days INTEGER;
+    ALTER TABLE schedules ADD COLUMN generated_through INTEGER;
+    UPDATE expectations SET schedule_id = json_extract(metadata, '$.scheduleId'), schedule_period = json_extract(metadata, '$.schedulePeriod');
+  `,
 ]
 
 export const SCHEMA_LISTS = {

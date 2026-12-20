@@ -269,3 +269,13 @@ with no allocations qualify. The engine compares all current candidates and requ
 an identifier on the winner. A tie or payer and amount alone stays with a person.
 Resolution preserves prior evidence and records the new decision and journal adjustment
 in the transaction holding the payment lock.
+
+### Subscription schedules
+
+Use `nostro schedule create 'SUB-{period}' --account <G-address> --amount 10 --cadence monthly:31 --start-at 2026-01-01 --memo SUB-42 --payers <G-address> --due-after-days 2 --expires-after-days 14`.
+The monthly day clamps to the last day of shorter months. Due and expiry offsets count
+UTC days from the period date. Due defaults to zero days and expiry is optional.
+Generation records its last period transactionally. Amending metadata preserves the
+schedule identity. When identifiers tie within one schedule, the oldest unpaid period
+wins. Excess stays an overpayment and a fully paid schedule yields a duplicate.
+Ties across schedules still require review.

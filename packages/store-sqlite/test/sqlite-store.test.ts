@@ -172,8 +172,12 @@ describe('SqliteStore', () => {
     const filename = freshFile()
     const db = new Database(filename)
     registerJournalFunctions(db)
-    for (const sql of MIGRATIONS.slice(0, -1)) db.exec(sql)
-    db.pragma('user_version = ' + (MIGRATIONS.length - 1))
+    // Stop just before the expiry index upgrade; later migrations run on top of it too.
+    const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('CREATE INDEX expectations_expiry'))
+    for (const sql of MIGRATIONS.slice(0, upgrade)) db.exec(sql)
+    db.pragma('user_version = ' + upgrade)
+    // Today's insertExpectation writes the schedule columns a later migration adds; lend them for the seed.
+    db.exec('ALTER TABLE expectations ADD COLUMN schedule_id TEXT; ALTER TABLE expectations ADD COLUMN schedule_period TEXT')
     db.close()
     const old = new SqliteStore({ filename })
     await old.transaction(async tx => {
@@ -188,6 +192,9 @@ describe('SqliteStore', () => {
       await tx.resolveException('t', x.id, { status: 'dismissed', note: 'seen' })
     })
     await old.close()
+    const seeded = new Database(filename)
+    seeded.exec('ALTER TABLE expectations DROP COLUMN schedule_id; ALTER TABLE expectations DROP COLUMN schedule_period')
+    seeded.close()
     const store = await freshStore(filename)
     try {
       const report = await sweepExpectations({ store, tenantId: 't', asOf: new Date('2026-02-01') })

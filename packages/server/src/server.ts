@@ -191,7 +191,7 @@ function uint64(field: string, value: string): bigint {
   return n
 }
 
-interface ScheduleBody { referencePattern:string; account:string; amount:string; asset?:string; direction?:'credit'|'debit'; memo?:{type:'text'|'id'|'hash'|'return'; value:string}; payers?:string[]; cadence:{kind:'daily'}|{kind:'weekly';day:number}|{kind:'monthly';day:number}; startAt:string; endAt?:string }
+interface ScheduleBody { dueAfterDays?: number; expiresAfterDays?: number; referencePattern:string; account:string; amount:string; asset?:string; direction?:'credit'|'debit'; memo?:{type:'text'|'id'|'hash'|'return'; value:string}; payers?:string[]; cadence:{kind:'daily'}|{kind:'weekly';day:number}|{kind:'monthly';day:number}; startAt:string; endAt?:string }
 function toNewSchedule(tenantId: string, b: ScheduleBody): NewSchedule {
   let asset: AssetId
   try { asset = b.asset === undefined || b.asset === 'native' ? NATIVE : parseAsset(b.asset) } catch (err) {
@@ -215,7 +215,7 @@ function toNewSchedule(tenantId: string, b: ScheduleBody): NewSchedule {
     }
   }
   const cadence = b.cadence.kind === 'daily' ? { type: 'daily' as const } : b.cadence.kind === 'weekly' ? { type: 'weekly' as const, dayOfWeek: b.cadence.day } : { type: 'monthly' as const, dayOfMonth: b.cadence.day }
-  return { tenantId, referencePattern:b.referencePattern, account:b.account, direction:b.direction ?? 'credit', amount, ...(memo ? { memo } : {}), payers:b.payers ?? [], cadence, startAt:new Date(b.startAt), ...(b.endAt ? { endAt:new Date(b.endAt) } : {}) }
+  return { tenantId, referencePattern:b.referencePattern, dueAfterDays:b.dueAfterDays ?? 0, expiresAfterDays:b.expiresAfterDays ?? null, account:b.account, direction:b.direction ?? 'credit', amount, ...(memo ? { memo } : {}), payers:b.payers ?? [], cadence, startAt:new Date(b.startAt), ...(b.endAt ? { endAt:new Date(b.endAt) } : {}) }
 }
 
 function toNewExpectation(tenantId: string, b: ExpectationBody): NewExpectation {

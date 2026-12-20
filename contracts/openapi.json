@@ -554,6 +554,7 @@
               "type": "string"
             },
             "cadence": {
+              "description": "Daily, weekly or monthly. Monthly days 1–31 clamp to the last day of shorter months.",
               "type": "object"
             },
             "direction": {
@@ -563,9 +564,20 @@
               ],
               "type": "string"
             },
+            "dueAfterDays": {
+              "default": 0,
+              "maximum": 3650000,
+              "minimum": 0,
+              "type": "integer"
+            },
             "endAt": {
               "format": "date-time",
               "type": "string"
+            },
+            "expiresAfterDays": {
+              "maximum": 3650000,
+              "minimum": 0,
+              "type": "integer"
             },
             "memo": {
               "type": "object"
@@ -1189,6 +1201,19 @@
             },
             "reference": {
               "type": "string"
+            },
+            "scheduleId": {
+              "type": "string"
+            },
+            "schedulePeriod": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "seq": {
               "type": "integer"
@@ -2818,6 +2843,7 @@
               "type": "string"
             },
             "cadence": {
+              "description": "Daily, weekly or monthly. Monthly days 1–31 clamp to the last day of shorter months.",
               "type": "object"
             },
             "createdAt": {
@@ -2830,6 +2856,12 @@
                 "debit"
               ],
               "type": "string"
+            },
+            "dueAfterDays": {
+              "default": 0,
+              "maximum": 3650000,
+              "minimum": 0,
+              "type": "integer"
             },
             "endAt": {
               "anyOf": [
@@ -2847,6 +2879,17 @@
                 {
                   "format": "date-time",
                   "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "expiresAfterDays": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
                 },
                 {
                   "type": "null"
