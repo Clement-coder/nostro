@@ -249,6 +249,214 @@
           ],
           "type": "object"
         },
+        "AgingAssetSummary": {
+          "properties": {
+            "asset": {
+              "type": "string"
+            },
+            "buckets": {
+              "items": {
+                "$ref": "#/components/schemas/AgingBucketSummary"
+              },
+              "type": "array"
+            },
+            "totalRemaining": {
+              "description": "Decimal string.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "asset",
+            "totalRemaining",
+            "buckets"
+          ],
+          "type": "object"
+        },
+        "AgingBucketSummary": {
+          "properties": {
+            "bucket": {
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "total": {
+              "description": "Decimal string.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "bucket",
+            "count",
+            "total"
+          ],
+          "type": "object"
+        },
+        "AgingExpectations": {
+          "properties": {
+            "byAsset": {
+              "items": {
+                "$ref": "#/components/schemas/AgingAssetSummary"
+              },
+              "type": "array"
+            },
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/AgingItem"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "items",
+            "byAsset"
+          ],
+          "type": "object"
+        },
+        "AgingItem": {
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "bucket": {
+              "type": "string"
+            },
+            "daysPastDue": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "direction": {
+              "enum": [
+                "credit",
+                "debit"
+              ]
+            },
+            "dueAt": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "expectationId": {
+              "type": "string"
+            },
+            "originalAmount": {
+              "description": "Decimal string.",
+              "type": "string"
+            },
+            "reference": {
+              "type": "string"
+            },
+            "remainingAmount": {
+              "description": "Decimal string.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "expectationId",
+            "reference",
+            "account",
+            "direction",
+            "asset",
+            "originalAmount",
+            "remainingAmount",
+            "dueAt",
+            "daysPastDue",
+            "bucket"
+          ],
+          "type": "object"
+        },
+        "AgingReport": {
+          "properties": {
+            "asOf": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "buckets": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "payables": {
+              "$ref": "#/components/schemas/AgingExpectations"
+            },
+            "receivables": {
+              "$ref": "#/components/schemas/AgingExpectations"
+            },
+            "tenantId": {
+              "type": "string"
+            },
+            "unexplainedMoney": {
+              "properties": {
+                "byRoleAndAsset": {
+                  "items": {
+                    "properties": {
+                      "asset": {
+                        "type": "string"
+                      },
+                      "buckets": {
+                        "items": {
+                          "$ref": "#/components/schemas/AgingBucketSummary"
+                        },
+                        "type": "array"
+                      },
+                      "role": {
+                        "type": "string"
+                      },
+                      "total": {
+                        "description": "Decimal string.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "role",
+                      "asset",
+                      "total",
+                      "buckets"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "items": {
+                  "items": {
+                    "$ref": "#/components/schemas/UnexplainedMoneyItem"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "items",
+                "byRoleAndAsset"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "tenantId",
+            "asOf",
+            "buckets",
+            "receivables",
+            "payables",
+            "unexplainedMoney"
+          ],
+          "type": "object"
+        },
         "Allocation": {
           "additionalProperties": false,
           "properties": {
@@ -906,6 +1114,22 @@
           },
           "required": [
             "reason"
+          ],
+          "type": "object"
+        },
+        "ClosePeriodResponse": {
+          "properties": {
+            "closed": {
+              "type": "boolean"
+            },
+            "through": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "closed",
+            "through"
           ],
           "type": "object"
         },
@@ -2320,6 +2544,81 @@
           ],
           "type": "object"
         },
+        "JournalPeriodAction": {
+          "properties": {
+            "acceptedOpen": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Why blockers were accepted at close time."
+            },
+            "action": {
+              "enum": [
+                "close",
+                "reopen"
+              ]
+            },
+            "at": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "blockerCounts": {
+              "additionalProperties": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "description": "Blocker counts recorded with an accepted close.",
+              "type": "object"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "through": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The close’s inclusive upper bound; null for a reopen."
+            }
+          },
+          "required": [
+            "action",
+            "through",
+            "note",
+            "reason",
+            "acceptedOpen",
+            "blockerCounts",
+            "at"
+          ],
+          "type": "object"
+        },
         "JournalPostedEvent": {
           "additionalProperties": false,
           "properties": {
@@ -2752,6 +3051,126 @@
           ],
           "type": "object"
         },
+        "PeriodCheckOpenMoney": {
+          "properties": {
+            "amount": {
+              "description": "Decimal string.",
+              "type": "string"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "role": {
+              "enum": [
+                "unapplied",
+                "unexplained"
+              ]
+            }
+          },
+          "required": [
+            "role",
+            "asset",
+            "amount"
+          ],
+          "type": "object"
+        },
+        "PeriodCheckPending": {
+          "properties": {
+            "count": {
+              "type": "integer"
+            },
+            "ids": {
+              "description": "At most 20 ids; the count is always exact.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "count",
+            "ids"
+          ],
+          "type": "object"
+        },
+        "PeriodCheckReport": {
+          "properties": {
+            "ok": {
+              "description": "True when nothing blocks the close.",
+              "type": "boolean"
+            },
+            "openExceptions": {
+              "$ref": "#/components/schemas/PeriodCheckPending"
+            },
+            "openMoney": {
+              "description": "Warning only: money in unapplied/unexplained accounts.",
+              "items": {
+                "$ref": "#/components/schemas/PeriodCheckOpenMoney"
+              },
+              "type": "array"
+            },
+            "pendingMovements": {
+              "$ref": "#/components/schemas/PeriodCheckPending"
+            },
+            "syncBehind": {
+              "$ref": "#/components/schemas/PeriodCheckSync"
+            },
+            "through": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "unpostedMovements": {
+              "$ref": "#/components/schemas/PeriodCheckPending"
+            }
+          },
+          "required": [
+            "ok",
+            "through",
+            "pendingMovements",
+            "openExceptions",
+            "syncBehind",
+            "unpostedMovements",
+            "openMoney"
+          ],
+          "type": "object"
+        },
+        "PeriodCheckSync": {
+          "properties": {
+            "accounts": {
+              "items": {
+                "$ref": "#/components/schemas/PeriodCheckSyncLag"
+              },
+              "type": "array"
+            },
+            "count": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "accounts"
+          ],
+          "type": "object"
+        },
+        "PeriodCheckSyncLag": {
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "reason": {
+              "enum": [
+                "never_synced",
+                "last_success_before",
+                "not_caught_up"
+              ]
+            }
+          },
+          "required": [
+            "account",
+            "reason"
+          ],
+          "type": "object"
+        },
         "PostJournalBody": {
           "additionalProperties": false,
           "properties": {
@@ -2931,6 +3350,21 @@
           ],
           "type": "object"
         },
+        "ReopenPeriodResponse": {
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "reopened": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "reopened",
+            "reason"
+          ],
+          "type": "object"
+        },
         "ReplayBody": {
           "additionalProperties": false,
           "properties": {
@@ -3071,6 +3505,86 @@
             "change",
             "laterManual",
             "reason"
+          ],
+          "type": "object"
+        },
+        "ReportChangesResult": {
+          "properties": {
+            "entries": {
+              "items": {
+                "properties": {
+                  "accountEffects": {
+                    "additionalProperties": {
+                      "description": "Signed bigint as a decimal string; positive = net debit.",
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "effectiveAt": {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "movementId": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "postedAt": {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "seq": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "seq",
+                  "kind",
+                  "postedAt",
+                  "effectiveAt",
+                  "description",
+                  "movementId",
+                  "accountEffects"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "knownAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "knownAtBefore": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "knownAtBefore",
+            "knownAt",
+            "entries"
           ],
           "type": "object"
         },
@@ -3638,6 +4152,65 @@
             "balanced",
             "assetTotals",
             "lines"
+          ],
+          "type": "object"
+        },
+        "UnexplainedMoneyItem": {
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "amount": {
+              "description": "Decimal string.",
+              "type": "string"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "bucket": {
+              "type": "string"
+            },
+            "daysSinceMovement": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "exceptionCode": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "movementId": {
+              "type": "string"
+            },
+            "occurredAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "movementId",
+            "occurredAt",
+            "account",
+            "role",
+            "asset",
+            "amount",
+            "daysSinceMovement",
+            "bucket",
+            "exceptionCode"
           ],
           "type": "object"
         },
@@ -8949,6 +9522,476 @@
           "summary": "Revoke a stored API key"
         }
       },
+      "/v1/periods": {
+        "get": {
+          "operationId": "listPeriods",
+          "parameters": [],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "items": {
+                      "$ref": "#/components/schemas/JournalPeriodAction"
+                    },
+                    "type": "array"
+                  }
+                }
+              },
+              "description": "OK"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "Every close and reopen recorded for this tenant, oldest first"
+        }
+      },
+      "/v1/periods/check": {
+        "get": {
+          "description": "Returns 200 when no blockers exist, 422 when there are. Blockers: pending movements, open exceptions, unsynced watched accounts, decided movements with no journal entry. Open unapplied/unexplained money is a warning only.",
+          "operationId": "checkPeriod",
+          "parameters": [
+            {
+              "description": "Inclusive upper bound to check.",
+              "in": "query",
+              "name": "through",
+              "required": true,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/PeriodCheckReport"
+                  }
+                }
+              },
+              "description": "OK — safe to close"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/PeriodCheckReport"
+                  }
+                }
+              },
+              "description": "Blocked — resolve issues before closing"
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "Check whether the books are ready to close through a date"
+        }
+      },
+      "/v1/periods/close": {
+        "post": {
+          "description": "Runs the check first. Without blockers, closes immediately. With blockers, 422 unless `acceptOpen` is given (which records the reason in the audit log). Refused with 409 when the new cutoff is before the active one (use reopen first).",
+          "operationId": "closePeriod",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "acceptOpen": {
+                      "description": "Why blockers were accepted.",
+                      "type": "string"
+                    },
+                    "note": {
+                      "type": "string"
+                    },
+                    "through": {
+                      "format": "date-time",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "through"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ClosePeriodResponse"
+                  }
+                }
+              },
+              "description": "OK"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "409": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Backwards close (journal_period_backwards)."
+            },
+            "422": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Blockers present (journal_period_has_blockers)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "journal"
+              ]
+            }
+          ],
+          "summary": "Close the accounting period through an inclusive instant"
+        }
+      },
+      "/v1/periods/reopen": {
+        "post": {
+          "operationId": "reopenPeriod",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "reason"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ReopenPeriodResponse"
+                  }
+                }
+              },
+              "description": "OK"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "409": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No active close (journal_period_not_closed)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "journal"
+              ]
+            }
+          ],
+          "summary": "Reopen the closed period, requiring a reason"
+        }
+      },
+      "/v1/reports/aging": {
+        "get": {
+          "description": "Groups open receivables, payables and unexplained journal balances by days past due. When `asOf` is set to a past date, expectation terms (amount, dueAt) are reconstructed from the amendment event log at that date. Returns 422 with `aging_history_pruned` if the event log was pruned past the point needed.",
+          "operationId": "agingReport",
+          "parameters": [
+            {
+              "description": "Report as of this instant; defaults to now.",
+              "in": "query",
+              "name": "asOf",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "description": "Comma-separated bucket boundaries in days, e.g. \"30,60,90\".",
+              "in": "query",
+              "name": "buckets",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "description": "Only lines belonging to this entity.",
+              "in": "query",
+              "name": "entityId",
+              "required": false,
+              "schema": {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/AgingReport"
+                  }
+                }
+              },
+              "description": "OK"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "422": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Event history was pruned past the point needed to reconstruct expectation state (`aging_history_pruned`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "Aging of open expectations and unexplained money"
+        }
+      },
       "/v1/reports/balance-sheet": {
         "get": {
           "description": "Groups accounts by kind and adds a computed current-earnings line. One column per asset — no cross-asset arithmetic. `receivable` and `payable` normally run credit balances inside nostro; see docs/journal.md.",
@@ -8958,6 +10001,16 @@
               "description": "Balance as of this instant; omit for all-time.",
               "in": "query",
               "name": "asOf",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "description": "Only include entries posted at or before this instant.",
+              "in": "query",
+              "name": "knownAt",
               "required": false,
               "schema": {
                 "format": "date-time",
@@ -9038,6 +10091,115 @@
           "summary": "Balance sheet: assets, liabilities, equity and current earnings"
         }
       },
+      "/v1/reports/changes": {
+        "get": {
+          "description": "Returns the entries posted after `knownAtBefore` and at or before `knownAt`, filtered to `asOf` as the effective-date ceiling. The sum of `accountEffects` across all returned entries equals the difference between the two trial balances at those snapshots. `knownAt` is required; `knownAtBefore` defaults to the beginning of time.",
+          "operationId": "reportChanges",
+          "parameters": [
+            {
+              "description": "Effective-date ceiling; use the same value as the report you are explaining.",
+              "in": "query",
+              "name": "asOf",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "description": "Later snapshot boundary (inclusive).",
+              "in": "query",
+              "name": "knownAt",
+              "required": true,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "description": "Earlier snapshot boundary (exclusive); omit to include all history up to knownAt.",
+              "in": "query",
+              "name": "knownAtBefore",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "description": "Only lines belonging to this entity.",
+              "in": "query",
+              "name": "entityId",
+              "required": false,
+              "schema": {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ReportChangesResult"
+                  }
+                }
+              },
+              "description": "OK"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "Journal entries that changed a report between two knownAt snapshots"
+        }
+      },
       "/v1/reports/income": {
         "get": {
           "description": "Lists income and expense accounts and computes a net result per asset.",
@@ -9057,6 +10219,16 @@
               "description": "Period end (exclusive).",
               "in": "query",
               "name": "to",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "description": "Only include entries posted at or before this instant.",
+              "in": "query",
+              "name": "knownAt",
               "required": false,
               "schema": {
                 "format": "date-time",
@@ -9181,6 +10353,16 @@
               }
             },
             {
+              "description": "Only include entries posted at or before this instant.",
+              "in": "query",
+              "name": "knownAt",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
               "description": "Only lines belonging to this entity.",
               "in": "query",
               "name": "entityId",
@@ -9256,13 +10438,23 @@
       },
       "/v1/reports/trial-balance": {
         "get": {
-          "description": "Totals debits, credits and the net balance per account and asset as of an instant. The `balanced` flag is `true` when every asset balances across all accounts.",
+          "description": "Totals debits, credits and the net balance per account and asset as of an instant. The `balanced` flag is `true` when every asset balances across all accounts. Pass `knownAt` to reproduce the report as it was at that instant, regardless of later postings.",
           "operationId": "trialBalance",
           "parameters": [
             {
-              "description": "Balance as of this instant; omit for all-time.",
+              "description": "Balance as of this instant (effective-date ceiling); omit for all-time.",
               "in": "query",
               "name": "asOf",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "description": "Only include entries posted at or before this instant. Reproduces the report exactly as it was first seen.",
+              "in": "query",
+              "name": "knownAt",
               "required": false,
               "schema": {
                 "format": "date-time",

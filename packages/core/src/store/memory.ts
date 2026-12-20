@@ -60,7 +60,6 @@ import {
   assertValidNewException,
   assertValidNewExpectation,
   assertValidNewMovement,
-  ValidationError,
 } from '../model/index.js'
 import type {
   AccountOpeningQuery,
@@ -1810,7 +1809,7 @@ export class MemoryStore extends MemoryReader implements LoadableStore, TenantAd
           case 'journal_period':
             draft.periodActions = [
               ...draft.periodActions,
-              Object.freeze({ tenantId, action: 'close', through: copyDate(rec.data.through), note: rec.data.note, reason: null, at: copyDate(rec.data.closedAt) }),
+              Object.freeze({ tenantId, action: 'close' as const, through: copyDate(rec.data.through), note: rec.data.note, reason: null, acceptedOpen: null, blockerCounts: Object.freeze({}), at: copyDate(rec.data.closedAt) }),
             ]
             break
           case 'journal_entry': {

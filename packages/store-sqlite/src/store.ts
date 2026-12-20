@@ -154,7 +154,6 @@ import {
   SchemaVersionError,
   compareSchemaManifest,
   verifyLoadedMovements,
-  ValidationError,
   eventSeqMapper,
   isOutboxCursor,
   oldestFirst,

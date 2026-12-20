@@ -86,6 +86,13 @@ describe('accounting reports through the CLI', () => {
     expect(changes.entries[0].accountEffects).toBeInstanceOf(Object)
     expect((await nostro(cwd,['report','changes','--known-at','2030-01-01T00:00:00Z'])).code).toBe(0)
     expect((await nostro(cwd,['report','changes'])).code).toBe(2)
+    const window = await nostro(cwd, ['report', 'changes', '--known-at-before', firstPostedAt, '--known-at', '2030-01-01T00:00:00Z', '--as-of', '2030-01-01T00:00:00Z'])
+    expect(window.code, window.stderr).toBe(0)
+    expect(window.stdout).toContain(`Changes between ${firstPostedAt.slice(0, 19)}Z and 2030-01-01T00:00:00Z`)
+    const none = await nostro(cwd, ['report', 'changes', '--known-at', '2000-01-01T00:00:00Z'])
+    expect(none.code, none.stderr).toBe(0)
+    expect(none.stdout).toContain('Changes up to 2000-01-01T00:00:00Z')
+    expect(none.stdout).toContain('No changes in this window.')
   })
 
   it('handles empty reports and validates required report arguments', async () => {

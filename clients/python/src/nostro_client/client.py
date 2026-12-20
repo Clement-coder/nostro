@@ -647,6 +647,52 @@ class Client:
             "POST", f"/v1/allocations/{urllib.parse.quote(id, safe='')}/reverse", body={"reason": reason}
         )
 
+    # ---- periods and point-in-time reports --------------------------------
+
+    def list_periods(self) -> list[dict[str, Any]]:
+        """GET /v1/periods -- every period close and reopen, oldest first."""
+        return self._request("GET", "/v1/periods")
+
+    def check_period(self, *, through: str) -> dict[str, Any]:
+        """GET /v1/periods/check -- what would block closing the books through this date."""
+        return self._request("GET", "/v1/periods/check", params={"through": through})
+
+    def close_period(self, *, through: str, note: str | None = None, acceptOpen: str | None = None) -> dict[str, Any]:
+        """POST /v1/periods/close -- close the books through a date; acceptOpen records why blockers are accepted."""
+        body: dict[str, Any] = {"through": through}
+        if note is not None:
+            body["note"] = note
+        if acceptOpen is not None:
+            body["acceptOpen"] = acceptOpen
+        return self._request("POST", "/v1/periods/close", body=body)
+
+    def reopen_period(self, *, reason: str) -> dict[str, Any]:
+        """POST /v1/periods/reopen -- reopen the closed period, with a reason."""
+        return self._request("POST", "/v1/periods/reopen", body={"reason": reason})
+
+    def aging_report(
+        self, *, asOf: str | None = None, buckets: str | None = None, entityId: str | None = None
+    ) -> dict[str, Any]:
+        """GET /v1/reports/aging -- receivables and payables by age, as of a date."""
+        return self._request(
+            "GET", "/v1/reports/aging", params={"asOf": asOf, "buckets": buckets, "entityId": entityId}
+        )
+
+    def report_changes(
+        self,
+        *,
+        knownAt: str,
+        knownAtBefore: str | None = None,
+        asOf: str | None = None,
+        entityId: str | None = None,
+    ) -> dict[str, Any]:
+        """GET /v1/reports/changes -- entries posted between two knownAt snapshots."""
+        return self._request(
+            "GET",
+            "/v1/reports/changes",
+            params={"knownAt": knownAt, "knownAtBefore": knownAtBefore, "asOf": asOf, "entityId": entityId},
+        )
+
     # ---- events and rounds -------------------------------------------------
 
     def list_events_page(self, *, after: int | None = None, limit: int | None = None) -> dict[str, Any]:
