@@ -63,6 +63,40 @@ Dr cash · Cr `in_transit`; the clearing account nets to zero. Both legs are `ig
 `internal transfer between watched accounts`, and `doctor` replays the same entity and transfer
 context so it does not report a stale journal.
 
+### Who owes whom inside the group (issue #218)
+
+Neither due account names the other side, so a group's trial balance shows the same money as both
+an asset and a liability. The pairing is rebuilt when a report runs — no new column, no migration,
+so books written before this existed still report — from the stored internal transfer link plus each
+leg's entity stamp:
+
+```sh
+nostro report intercompany [--as-of <date>]
+```
+
+One row per pair of entities and per asset states what the first paid the second, what came back,
+the net, and who owes it; a pair that nets to zero is still listed. Entity `none` is a normal row and
+holds wallets that were never assigned an entity. For each pair the two sides must agree; when one
+leg is missing (its period was closed, so it posts later) or states a different amount, the row is
+marked, the report says so, and the command exits 1 rather than trusting a one-sided figure. An
+`--as-of` date between the two legs is exactly this case: the earlier leg reports alone until the
+later one posts. From code, the same report is `intercompanyReport({ store, tenantId, asOf? })`.
+
+The group view removes what the entities owe each other:
+
+```sh
+nostro report trial-balance --consolidated
+nostro report balance-sheet --consolidated
+```
+
+Matched `due_from` and `due_to` amounts are removed from both sides, what was removed is printed
+per account and asset, and anything unmatched stays visible, so the consolidated sheet balances.
+Consolidation reports the whole group by definition: combining it with an entity filter is a usage
+error. Over HTTP, `GET /v1/reports/intercompany` returns the pair rows (`agreed` false flags a
+disagreement), and `?consolidated=true` on the trial-balance and balance-sheet routes eliminates
+the matched amounts; amounts in both are decimal strings.
+
+
 ## Examples
 
 | What happened | Entry |
@@ -147,7 +181,7 @@ for await (const line of journalBeancountRows({ store, tenantId: 'acme', commodi
 
 One row per journal line, RFC 4180 with CRLF line endings. Columns: `entry_id`, `seq`, `kind`,
 `posted_at`, `effective_at`, `description`, `line_no`, `account`, `entity`, `role`, `asset`, `debit`, `credit`,
-`movement_id`, `tx_hash`, `expectation_reference`, `exception_id`, `exception_code`, `value`.
+`movement_id`, `tx_hash`, `expectation_reference`, `exception_id`, `exception_code`, `value`, `value_asset`.
 
 - Amounts are exact decimal strings, never floats, even beyond 64 bits.
 - `from` / `to` select by effective date: `from` inclusive, `to` exclusive.
@@ -155,6 +189,55 @@ One row per journal line, RFC 4180 with CRLF line endings. Columns: `entry_id`, 
 - Text that a spreadsheet would run as a formula (starting with `=`, `+`, `-`, `@` or a tab) is
   prefixed with `'`. References and account codes come from users, and these files get opened in
   spreadsheets. Payment memo text, which the payer controls, is never written.
+- `value` is the line's proportional share of the stored valuation (empty if no valuation). `value_asset` names the reporting asset for that valuation.
+
+### Reporting currency (`--in-reporting-currency`)
+
+`nostro export --in-reporting-currency --asset USDC:GA5Z...` converts every entry to one reporting
+currency using the valuations stored by `valueMovements()`. Five columns are added: `reporting_asset`,
+`reporting_debit`, `reporting_credit`, `price`, and `price_source`.
+
+**Worked example.** A receipt of 30 XLM is split into 25 for INV-2 and 5 of credit. With XLM valued
+at 0.10 USDC each the entry becomes:
+
+| Role | XLM | Reporting (USDC) |
+|---|---|---|
+| cash | Dr 30.0000000 | Dr 3.00 |
+| receivable | Cr 25.0000000 | Cr 2.50 |
+| customer_credit | Cr 5.0000000 | Cr 0.50 |
+
+Each entry is rounded independently to `--decimals` places (default 2) using largest-remainder
+distribution, so debits equal credits in the reporting currency without a rounding account.
+
+**Gains.** Cash leaves at the price of the day it left. The difference between that price and the
+price it arrived at is a gain or loss that accumulates in the cash account; it is not separately
+booked. Document this in your accounting system.
+
+**Missing valuations.** A movement without a stored valuation stops the export. The error gives the
+count and the first 20 movement ids. Run `valueMovements()` or `nostro value` first.
+
+**Manual entries, openings, and account moves** have no movement. If all their lines are already in
+the reporting asset, no price is needed. Otherwise pass `--price <ASSET>=<decimal>` for each foreign
+asset (repeatable), e.g. `--price native=0.10`. These lines show `manual` in `price_source`.
+
+```sh
+# CSV: reporting amounts alongside the original
+nostro export --in-reporting-currency --asset USDC:GA5Z... --price native=0.10
+
+# QuickBooks: reporting amounts replace original amounts; multi-asset in one file
+nostro export --format quickbooks --account-map qb.json \
+  --in-reporting-currency --asset USDC:GA5Z... --price native=0.10 --output qb.csv
+
+# Xero: same
+nostro export --format xero --account-map xero.json \
+  --in-reporting-currency --asset USDC:GA5Z... --price native=0.10 --output xero.csv
+```
+
+In QuickBooks and Xero mode, reporting amounts replace the original asset amounts and the description
+gains the original amount and asset in brackets (e.g. `Received XLM [30.0000000 native]`). The
+single-asset restriction is lifted: all assets export into one file.
+
+`GET /v1/journal.csv?inReportingCurrency=true` gives the CSV form via the HTTP API.
 
 ### Rounding (`--decimals`)
 
@@ -385,6 +468,63 @@ The move is dated at the current time (like a reclass), so it never back-dates i
 
 ## Reports
 
+### Reproducing a past report exactly (`knownAt`)
+
+Every report function accepts an optional `knownAt` date. When set, only journal entries whose
+`postedAt` is at or before that instant are included — regardless of their effective date. This
+lets you reproduce the exact figure an auditor saw, even if late-arriving payments were posted
+afterward.
+
+```ts
+// Reproduce the 1 November trial balance exactly as it was first seen
+const report = await trialBalance({
+  store,
+  tenantId: 'acme',
+  asOf: new Date('2026-11-01T00:00:00Z'),
+  knownAt: new Date('2026-11-01T09:00:00Z'), // the time you first ran the report
+})
+```
+
+`asOf` and `knownAt` are independent filters:
+
+| Filter | What it restricts |
+|---|---|
+| `asOf` | Effective date ceiling — the accounting date of the transaction |
+| `knownAt` | Posted-at ceiling — when the entry was written to the journal |
+
+Pass both to reproduce a report for a closed period as it was known at a given moment in time.
+
+**CLI:** `--known-at <ISO8601>` on all `nostro report` subcommands.
+**HTTP:** `?knownAt=<ISO8601>` on all `/v1/reports/*` routes.
+
+### What changed between two snapshots (`reportChanges`)
+
+```ts
+import { reportChanges } from '@nostro-labs/nostro'
+
+const diff = await reportChanges({
+  store,
+  tenantId: 'acme',
+  asOf: new Date('2026-11-01T00:00:00Z'),
+  knownAtBefore: new Date('2026-11-01T09:00:00Z'), // first snapshot
+  knownAt: new Date('2026-12-01T09:00:00Z'),       // second snapshot
+})
+for (const e of diff.entries) {
+  console.log(e.postedAt, e.kind, e.description)
+  for (const [key, effect] of Object.entries(e.accountEffects)) {
+    const [account, asset] = key.split('\0')
+    console.log('  ', account, asset, effect.toString()) // bigint, debit-positive
+  }
+}
+```
+
+Returns every journal entry effective within `asOf` that was posted between the two knownAt
+instants. The sum of all `accountEffects` across the returned entries equals the difference between
+the two trial balances.
+
+**CLI:** `nostro report changes --known-at <date> [--known-at-before <date>] [--as-of <date>]`
+**HTTP:** `GET /v1/reports/changes?knownAt=...&knownAtBefore=...&asOf=...`
+
 ### Trial balance
 
 ```ts
@@ -425,7 +565,7 @@ for (const line of ledger.lines) {
 Returns an opening balance before `from`, each line in the range with its entry and running balance,
 and a closing balance.
 
-**CLI:** `nostro report trial-balance`, `nostro report ledger --account assets:receivable --asset native`.
+**CLI:** `nostro report trial-balance [--known-at <date>]`, `nostro report ledger --account assets:receivable --asset native [--known-at <date>]`.
 **HTTP:** `GET /v1/reports/trial-balance`, `GET /v1/reports/ledger?account=...&asset=...`.
 
 ## Account kinds and financial statements
@@ -522,6 +662,7 @@ await valueMovements({ store, tenantId: 'acme', priceSource, reportingAsset: USD
 - **Price sources:** `PriceSource` interface provides `price(base, quote, timestamp)`. `HorizonPriceSource` fetches one-hour trade aggregations from Horizon. `MapPriceSource` uses an in-memory price map.
 - **Integer arithmetic:** Fractional prices `PriceFraction` (`{ n: bigint, d: bigint }`) and round-half-up integer arithmetic prevent float drift.
 - **CSV export:** `journalCsv` includes a `value` column populated from recorded valuations.
+- **API streaming exports:** `POST /v1/exports/{format}` (`quickbooks`, `xero`, `beancount`, `ofx`) and `GET /v1/{movements,expectations,exceptions,allocations}.csv` stream the same core outputs over HTTP and via `nostro export --api`.
 - Only the segment containing the movement is eligible; empty segments and contract tokens remain unvalued. A classic asset used as the reporting currency is explicit: USDC is never silently treated as USD.
 - Movements without a price are skipped (not guessed).
 
@@ -551,7 +692,65 @@ const report = await costBasis({ store, tenantId: 'acme', asset: NATIVE, method:
 - **Unexplained money:** Unapplied receipts, customer credit, and suspense (`unexplained`), grouped by days since the movement occurred, alongside the exception code.
 - **Journal reconciliation:** Unexplained money totals equal the matching ledger balances in the journal.
 
+### Historical terms at a past `asOf`
+
+When `asOf` is set to a past date, each expectation's terms at that date are reconstructed from the
+`expectation.amended` and `expectation.cancelled` events in the event log. An invoice for 10 USDC
+that was later amended to 20 USDC will appear as 10 USDC in a report run with `asOf` before the
+amendment — the amount the invoice actually carried on that date.
+
+If the event log has been pruned past the point needed (see `nostro prune-events`), the function
+throws `AgingHistoryPrunedError` with an `earliestSafeAsOf` date. It never guesses.
+
+```ts
+import { agingReport, AgingHistoryPrunedError } from '@nostro-labs/nostro'
+
+try {
+  const report = await agingReport({ store, tenantId: 'acme', asOf: new Date('2026-10-07') })
+} catch (err) {
+  if (err instanceof AgingHistoryPrunedError) {
+    console.error(`Cannot go back that far. Earliest safe date: ${err.earliestSafeAsOf?.toISOString()}`)
+  }
+}
+```
+
 **CLI:** `nostro report aging [--as-of YYYY-MM-DD] [--buckets 30,60,90] [--json] [--csv]`
+**HTTP:** `GET /v1/reports/aging?asOf=...&buckets=30,60,90`
+
+## Month-end
+
+Closing a period now runs a check first; a close that would book the month wrongly writes nothing.
+
+```sh
+nostro period check --through 2026-10-31      # what stands in the way
+nostro period close --through 2026-10-31 --note "October"
+nostro period close --through 2026-10-31 --accept-open "dispute #77 still open"
+nostro period reopen --reason "late October payment to book"
+nostro period list                            # every close and reopen, oldest first
+```
+
+`check` reports four blockers, each with the ids (at most 20) and exact counts:
+
+| Blocker | Why it blocks |
+|---|---|
+| Pending movements | a payment arrived but was never decided, so the month would miss it |
+| Open exceptions | a person still owes the books a decision |
+| Watched accounts behind | the last successful sync does not cover the period, or never ran |
+| Decided movements unposted | money the movements hold that no journal entry carries |
+
+Money left in `unapplied` and `unexplained` accounts is printed as a warning only, because a
+business may legitimately leave it open; it never blocks a close on its own. `check` exits 1 when
+there is a blocker.
+
+A close runs the same check in the same transaction, under the period lock, so nothing can slip
+between the check and the close. With a blocker it closes nothing and exits non-zero, unless
+`--accept-open <reason>` records why the business accepted it; the reason and the counts at that
+moment are stored with the close and shown by `period list`. A close at or before the active one is
+refused with `journal_period_backwards`: reopening, which demands a reason, is the audited way back.
+The history lists closes made before this change too; those rows simply carry no acceptance reason.
+
+**HTTP:** `GET /v1/periods`, `GET /v1/periods/check?through=...` (422 when blocked),
+`POST /v1/periods/close`, `POST /v1/periods/reopen`; the last two need the `journal` scope.
 
 
 ## Refunds

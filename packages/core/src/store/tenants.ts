@@ -121,6 +121,7 @@ export const TENANT_DELETE_ORDER = [
   'sync_state',
   'watched_accounts',
   'api_keys',
+  'api_writes',
 ] as const
 
 export function validateRemoveTenantInput(input: RemoveTenantInput): void {

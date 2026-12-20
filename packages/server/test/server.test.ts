@@ -712,6 +712,69 @@ describe('reports and account moves', () => {
     expect((await app.inject({ url: '/v1/reports/ledger?account=x', headers: auth() })).statusCode).toBe(400)
   })
 
+  it('reports intercompany balances, and consolidates the matched due amounts out of the group books', async () => {
+    // Two entities of the tenant and one internal transfer: A (Alpha) pays B (Beta) 5 XLM.
+    const store = new MemoryStore()
+    const hash = 'd'.repeat(64)
+    const at = new Date('2026-10-05T12:00:00Z')
+    await store.transaction(async (tx) => {
+      await tx.insertEntity({ tenantId: 'acme', id: 'alpha', name: 'Alpha' })
+      await tx.insertEntity({ tenantId: 'acme', id: 'beta', name: 'Beta' })
+      await tx.assignAccountEntity({ tenantId: 'acme', network: 'testnet', account: A, entityId: 'alpha' })
+      await tx.assignAccountEntity({ tenantId: 'acme', network: 'testnet', account: B, entityId: 'beta' })
+      await tx.insertMovements([
+        {
+          tenantId: 'acme', network: 'testnet', source: 'fixture', externalId: 'ic-out',
+          account: A, direction: 'debit', kind: 'transfer', amount: Money.parse('5', NATIVE),
+          counterparty: B, txHash: hash, ledger: 3, occurredAt: at,
+        },
+        {
+          tenantId: 'acme', network: 'testnet', source: 'fixture', externalId: 'ic-in',
+          account: B, direction: 'credit', kind: 'transfer', amount: Money.parse('5', NATIVE),
+          counterparty: A, txHash: hash, ledger: 3, occurredAt: at,
+        },
+      ])
+    })
+    await reconcile({ store, tenantId: 'acme' })
+    const app = server(store)
+    const get = async (url: string) => {
+      const res = await app.inject({ url, headers: auth() })
+      expect(res.statusCode, url).toBe(200)
+      return res.json()
+    }
+
+    const plain = await get('/v1/reports/trial-balance')
+    expect(plain.lines.find((l: { account: string }) => l.account === 'assets:due-from')).toMatchObject({ netBalance: '50000000' })
+    expect(plain.lines.find((l: { account: string }) => l.account === 'liabilities:due-to')).toMatchObject({ netBalance: '-50000000' })
+
+    const report = await get('/v1/reports/intercompany')
+    expect(report).toEqual({
+      asOf: null,
+      agreed: true,
+      rows: [{
+        entityA: 'alpha', entityB: 'beta', nameA: 'Alpha', nameB: 'Beta', asset: 'native',
+        paidAToB: '50000000', paidBToA: '0', net: '50000000', owedBy: 'beta', agreed: true,
+      }],
+    })
+    expect((await get('/v1/reports/intercompany?asOf=2026-10-01T00:00:00Z')).rows).toEqual([])
+
+    for (const kind of ['trial-balance', 'balance-sheet'] as const) {
+      const consolidated = await get(`/v1/reports/${kind}?consolidated=true`)
+      expect(consolidated.consolidated).toBe(true)
+      expect(consolidated.balanced).toBe(true)
+      expect(consolidated.eliminations).toEqual([
+        { account: 'assets:due-from', asset: 'native', role: 'due_from', removed: '50000000' },
+        { account: 'liabilities:due-to', asset: 'native', role: 'due_to', removed: '50000000' },
+      ])
+      const refused = await app.inject({ url: `/v1/reports/${kind}?consolidated=true&entityId=alpha`, headers: auth() })
+      expect(refused.statusCode).toBe(400)
+      expect(refused.json()).toMatchObject({ code: 'invalid_request', detail: expect.stringMatching(/consolidated/) })
+    }
+    const tb = await get('/v1/reports/trial-balance?consolidated=true')
+    expect(tb.lines.find((l: { account: string }) => l.account === 'assets:due-from')).toMatchObject({ netBalance: '0' })
+    expect(tb.lines.find((l: { account: string }) => l.account === 'liabilities:due-to')).toMatchObject({ netBalance: '0' })
+  })
+
   it('moves an account balance, and refuses to move a cash account', async () => {
     const app = server(await seeded())
     const move = (payload: unknown) => app.inject({ method: 'POST', url: '/v1/chart/move', headers: auth(), payload: payload as object })
@@ -1095,7 +1158,7 @@ describe('schedules', () => {
       [{ memo: { type: 'text', value: 'x'.repeat(29) } }, /28 bytes/],
       [{ memo: { type: 'id', value: '18446744073709551616' } }, /2\^64/],
       [{ memo: { type: 'hash', value: 'abc' } }, /64 hex/],
-      [{ cadence: { kind: 'monthly', day: 31 } }, /./],
+      [{ cadence: { kind: 'monthly', day: 32 } }, /./],
       [{ cadence: { kind: 'weekly', day: 1.5 } }, /./],
     ] as const) {
       const res = await app.inject({ method: 'POST', url: '/v1/schedules', headers: auth(), payload: { ...body, ...over } })

@@ -133,7 +133,7 @@ describe('nostro expect', () => {
       [['R', '--account', A, '--amount', 'ten'], '--amount: Invalid amount "ten"'],
       [['R', '--account', A, '--amount', '1.00000001'], 'refusing to round'],
       [['R', '--account', A, '--amount=-1'], 'amount: must be positive'],
-      [['R', ...ok, '--asset', 'USDC'], '--asset must be native (or XLM) or CODE:ISSUER, not "USDC"'],
+      [['R', ...ok, '--asset', 'USDC'], '--asset must be native (or XLM), CODE:ISSUER, contract:C..., or pool:<64 lowercase hex>, not "USDC"'],
       [['R', ...ok, '--memo-text', 'x', '--memo-id', '1'], 'not both'],
       [['R', ...ok, '--memo-text', 'x'.repeat(29)], '1 to 28 bytes'],
       [['R', ...ok, '--memo-text', '\u00e9'.repeat(15)], '1 to 28 bytes'],

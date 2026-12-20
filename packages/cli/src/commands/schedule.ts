@@ -14,13 +14,13 @@ function assetOf(raw: string): AssetId {
 function parseCadence(raw: string): NewSchedule['cadence'] {
   if (raw === 'daily') return { type: 'daily' }
   const m = /^(weekly|monthly):(\d+)$/.exec(raw)
-  if (!m) throw new UsageError('--cadence must be daily, weekly:<0-6>, or monthly:<1-28>')
+  if (!m) throw new UsageError('--cadence must be daily, weekly:<0-6>, or monthly:<1-31>')
   const day = Number(m[2])
   if (m[1] === 'weekly') {
     if (day < 0 || day > 6) throw new UsageError('weekly cadence day must be 0-6')
     return { type: 'weekly', dayOfWeek: day }
   }
-  if (day < 1 || day > 28) throw new UsageError('monthly cadence day must be 1-28')
+  if (day < 1 || day > 31) throw new UsageError('monthly cadence day must be 1-31')
   return { type: 'monthly', dayOfMonth: day }
 }
 
@@ -35,11 +35,15 @@ Options:
   --amount <amount>   Amount
   --asset <asset>     native, CODE:ISSUER, contract:C..., or pool:<64 lowercase hex>
   --direction <dir>   credit (default) or debit
-  --cadence <c>       daily, weekly:<0-6>, monthly:<1-28>
+  --cadence <c>       daily, weekly:<0-6>, monthly:<1-31>
   --start-at <date>   Start date/time (UTC recommended)
+  --memo <text>       Fixed text memo (up to 28 bytes)
+  --payers <G...,G...> Comma-separated payer accounts
+  --due-after-days <n> Days from the period date (default 0)
+  --expires-after-days <n> Optional days from the period date
   --end-at <date>     Optional end date/time
 ${COMMON_HELP}`,
-  options: { ...COMMON, account: { type: 'string' }, amount: { type: 'string' }, asset: { type: 'string' }, direction: { type: 'string' }, cadence: { type: 'string' }, 'start-at': { type: 'string' }, 'end-at': { type: 'string' } },
+  options: { ...COMMON, memo: { type: 'string' }, payers: { type: 'string' }, 'due-after-days': { type: 'string' }, 'expires-after-days': { type: 'string' }, account: { type: 'string' }, amount: { type: 'string' }, asset: { type: 'string' }, direction: { type: 'string' }, cadence: { type: 'string' }, 'start-at': { type: 'string' }, 'end-at': { type: 'string' } },
   async run(args, io) {
     const [referencePattern] = positionals(args, 1)
     if (!referencePattern || !referencePattern.includes('{period}')) throw new UsageError('reference pattern is required and must include {period}')
@@ -57,7 +61,20 @@ ${COMMON_HELP}`,
     const endAt = date(args, 'end-at')
     const direction = (string(args, 'direction') ?? 'credit') as 'credit' | 'debit'
     if (direction !== 'credit' && direction !== 'debit') throw new UsageError('--direction must be credit or debit')
-    const n: NewSchedule = { tenantId: tenant(args, io), referencePattern, account, amount, direction, cadence: parseCadence(cadenceRaw), startAt, ...(endAt ? { endAt } : {}) }
+    const days = (key: string) => {
+      const value = string(args, key)
+      if (value === undefined) return null
+      if (!/^\d+$/.test(value) || Number(value) > 3650000) throw new UsageError('--' + key + ' must be a non-negative day count')
+      return Number(value)
+    }
+    const memo = string(args, 'memo')
+    if (memo && Buffer.byteLength(memo) > 28) throw new UsageError('--memo exceeds 28 bytes')
+    const payers = string(args, 'payers')?.split(',').map(p => p.trim()) ?? []
+    if (payers.some(p => !/^G[A-Z2-7]{55}$/.test(p))) throw new UsageError('Invalid payer account')
+    const n: NewSchedule = {
+      dueAfterDays: days('due-after-days') ?? 0, expiresAfterDays: days('expires-after-days'),
+      payers, ...(memo ? { memo: { type: 'text', value: memo } } : {}),
+      tenantId: tenant(args, io), referencePattern, account, amount, direction, cadence: parseCadence(cadenceRaw), startAt, ...(endAt ? { endAt } : {}) }
     try {
       const created = await withStore(args, io, (store) => store.transaction((tx) => tx.insertSchedule(n)))
       if (flag(args, 'json')) { await write(io.stdout, json(scheduleJson(created))); return 0 }
@@ -119,7 +136,7 @@ Options for create:
   --amount <amount>   Amount
   --asset <asset>     native, CODE:ISSUER, contract:C..., or pool:<64 lowercase hex>
   --direction <dir>   credit (default) or debit
-  --cadence <c>       daily, weekly:<0-6>, monthly:<1-28>
+  --cadence <c>       daily, weekly:<0-6>, monthly:<1-31>
   --start-at <date>   First period's date
   --end-at <date>     Generate nothing from this date on
 

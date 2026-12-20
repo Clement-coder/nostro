@@ -9,6 +9,8 @@ const A = 'G' + 'A'.repeat(55)
 const B = 'G' + 'B'.repeat(55)
 const BIG = '1844674407370.9551739'
 const MOVEMENTS = 105
+/** The two legs of one intercompany transfer, asserted in the reports test. */
+const INTERCOMPANY_LEGS = 2
 
 let app: ReturnType<typeof createServer>
 let client: NostroClient
@@ -40,6 +42,11 @@ beforeAll(async () => {
   store = new MemoryStore()
   const at = new Date('2026-01-01T00:00:00.000Z')
   await store.transaction(async (tx) => {
+    // Two entities of the tenant, each owning one watched wallet (issue #218).
+    await tx.insertEntity({ tenantId: 'tenant', id: 'alpha', name: 'Alpha' })
+    await tx.insertEntity({ tenantId: 'tenant', id: 'beta', name: 'Beta' })
+    await tx.assignAccountEntity({ tenantId: 'tenant', network: 'testnet', account: A, entityId: 'alpha' })
+    await tx.assignAccountEntity({ tenantId: 'tenant', network: 'testnet', account: B, entityId: 'beta' })
     for (let i = 1; i <= 3; i++) {
       await tx.insertExpectation({
         tenantId: 'tenant',
@@ -65,10 +72,29 @@ beforeAll(async () => {
       })
     }
     await tx.insertMovements(batch)
+    // One internal transfer between the entities: 5 XLM from Alpha's wallet to Beta's.
+    await tx.insertMovements([
+      {
+        tenantId: 'tenant', network: 'testnet', source: 'x', externalId: 'ic-out',
+        account: A, direction: 'debit', kind: 'transfer', amount: Money.parse('5', NATIVE),
+        counterparty: B, txHash: 'f'.repeat(64), ledger: 2, occurredAt: at,
+      },
+      {
+        tenantId: 'tenant', network: 'testnet', source: 'x', externalId: 'ic-in',
+        account: B, direction: 'credit', kind: 'transfer', amount: Money.parse('5', NATIVE),
+        counterparty: A, txHash: 'f'.repeat(64), ledger: 2, occurredAt: at,
+      },
+    ])
     // Give the webhook consumer a position so replay has somewhere to rewind.
     await tx.setCursor(eventCursorKey('tenant', 'webhook'), '1')
   })
-  await reconcile({ store, tenantId: 'tenant' })
+  // Reconcile is bounded per call; drain it so the intercompany legs, which
+  // arrive last, are also decided and posted.
+  for (;;) {
+    await reconcile({ store, tenantId: 'tenant' })
+    const pending = await store.listMovements({ tenantId: 'tenant', disposition: 'pending' })
+    if (pending.length === 0) break
+  }
   app = createServer({ store, authenticate: apiKeys({ [KEY]: 'tenant' }), roundRunner })
   const baseUrl = await app.listen({ host: '127.0.0.1', port: 0 })
   client = createClient({ baseUrl, apiKey: KEY })
@@ -161,14 +187,30 @@ describe('createClient', () => {
     expect((await client.accountLedger({ account: 'expenses:test', asset: 'native' })).lines.length).toBeGreaterThan(0)
     expect((await client.balanceSheet()).balanced).toBe(true)
     expect((await client.incomeStatement()).lines.length).toBeGreaterThan(0)
+
+    const intercompany = await client.intercompanyReport()
+    expect(intercompany.agreed).toBe(true)
+    expect(intercompany.rows).toEqual([{
+      entityA: 'alpha', entityB: 'beta', nameA: 'Alpha', nameB: 'Beta', asset: 'native',
+      paidAToB: '50000000', paidBToA: '0', net: '50000000', owedBy: 'beta', agreed: true,
+    }])
+    const consolidated = await client.trialBalance({ consolidated: 'true' })
+    expect(consolidated.consolidated).toBe(true)
+    expect(consolidated.balanced).toBe(true)
+    expect(consolidated.eliminations?.map((e) => [e.account, e.role, e.removed])).toEqual([
+      ['assets:due-from', 'due_from', '50000000'],
+      ['liabilities:due-to', 'due_to', '50000000'],
+    ])
+    expect((await client.balanceSheet({ consolidated: 'true' })).eliminations).toHaveLength(2)
+    await expect(client.trialBalance({ consolidated: 'true', entityId: 'alpha' })).rejects.toMatchObject({ status: 400 })
     expect((await client.moveAccount({ from: 'income:test', to: 'income:test2' })).moved).toBeGreaterThanOrEqual(0)
   })
 
   it('follows next into after across pages', async () => {
     const rows: string[] = []
     for await (const movement of client.listMovements({ limit: 10 })) rows.push(movement.id)
-    expect(rows.length).toBe(MOVEMENTS)
-    expect(new Set(rows).size).toBe(MOVEMENTS)
+    expect(rows.length).toBe(MOVEMENTS + INTERCOMPANY_LEGS)
+    expect(new Set(rows).size).toBe(MOVEMENTS + INTERCOMPANY_LEGS)
 
     const first = await client.listMovements({ limit: 10 }).page()
     expect(typeof first.next).toBe('number')

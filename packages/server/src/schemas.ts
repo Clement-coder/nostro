@@ -26,6 +26,11 @@ const paging = {
   limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, default: DEFAULT_LIMIT },
 } as const
 
+const orderedPaging = {
+  ...paging,
+  order: { enum: ['asc', 'desc'], default: 'asc', description: 'Page direction by `seq`.' },
+} as const
+
 const range = {
   from: { type: 'string', format: 'date-time', description: 'Effective on or after this instant.' },
   to: { type: 'string', format: 'date-time', description: 'Effective strictly before this instant.' },
@@ -33,6 +38,9 @@ const range = {
 
 const listQuery = (properties: Record<string, unknown>) =>
   ({ type: 'object', additionalProperties: false, properties: { ...paging, ...properties } }) as const
+
+const orderedListQuery = (properties: Record<string, unknown>) =>
+  ({ type: 'object', additionalProperties: false, properties: { ...orderedPaging, ...properties } }) as const
 
 const statuses = EXPECTATION_STATUSES.join('|')
 
@@ -50,24 +58,61 @@ export const consumerParams = {
   properties: { consumer: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[^\\u0000]+$' } },
 } as const
 
+const movementFilters = {
+  disposition: { enum: [...DISPOSITIONS] },
+  account: { type: 'string', pattern: ACCOUNT },
+  entityId: { type: 'string', minLength: 1, maxLength: 100 },
+  txHash: { type: 'string', pattern: HASH },
+  from: { type: 'string', format: 'date-time', description: 'Occurred on or after this instant.' },
+  to: { type: 'string', format: 'date-time', description: 'Occurred strictly before this instant.' },
+  fromLedger: { type: 'integer', minimum: 1, description: 'Ledger sequence on or after this value.' },
+  toLedger: { type: 'integer', minimum: 1, description: 'Ledger sequence strictly before this value.' },
+  counterparty: { type: 'string', pattern: ACCOUNT },
+  kind: { enum: [...MOVEMENT_KINDS] },
+  asset: { type: 'string', minLength: 1, maxLength: 200 },
+  direction: { enum: ['credit', 'debit'] },
+  amount: { type: 'string', pattern: AMOUNT },
+  minAmount: { type: 'string', pattern: AMOUNT },
+  maxAmount: { type: 'string', pattern: AMOUNT },
+  decimals: { type: 'integer', minimum: 0, maximum: 38, description: 'Required with amount filters for `contract:` assets.' },
+} as const
+
+const expectationFilters = {
+  status: { type: 'string', pattern: `^(${statuses})(,(${statuses}))*$`, description: 'One or more, comma separated.' },
+  account: { type: 'string', pattern: ACCOUNT },
+  asset: { type: 'string', minLength: 1, maxLength: 200 },
+  direction: { enum: ['credit', 'debit'] },
+  amount: { type: 'string', pattern: AMOUNT },
+  minAmount: { type: 'string', pattern: AMOUNT },
+  maxAmount: { type: 'string', pattern: AMOUNT },
+  decimals: { type: 'integer', minimum: 0, maximum: 38, description: 'Required with amount filters for `contract:` assets.' },
+  dueFrom: { type: 'string', format: 'date-time' },
+  dueTo: { type: 'string', format: 'date-time' },
+  overdue: { type: 'string', enum: ['true', 'false'] },
+  referencePrefix: { type: 'string', minLength: 1, maxLength: 256 },
+} as const
+
+const exceptionFilters = {
+  status: { enum: ['open', 'resolved', 'dismissed'] },
+  code: { enum: [...EXCEPTION_CODES] },
+  movementId: { type: 'string', minLength: 1, maxLength: 128 },
+  expectationId: { type: 'string', minLength: 1, maxLength: 128 },
+} as const
+
 /** Querystring schemas, by route. */
 export const query = {
-  movements: listQuery({
-    disposition: { enum: [...DISPOSITIONS] },
-    account: { type: 'string', pattern: ACCOUNT },
-    entityId: { type: 'string', minLength: 1, maxLength: 100 },
-    txHash: { type: 'string', pattern: HASH },
-    from: { type: 'string', format: 'date-time', description: 'Occurred on or after this instant.' },
-    to: { type: 'string', format: 'date-time', description: 'Occurred strictly before this instant.' },
-    fromLedger: { type: 'integer', minimum: 1, description: 'Ledger sequence on or after this value.' },
-    toLedger: { type: 'integer', minimum: 1, description: 'Ledger sequence strictly before this value.' },
-    counterparty: { type: 'string', pattern: ACCOUNT },
-    kind: { enum: [...MOVEMENT_KINDS] },
-  }),
-  expectations: listQuery({
-    status: { type: 'string', pattern: `^(${statuses})(,(${statuses}))*$`, description: 'One or more, comma separated.' },
-    account: { type: 'string', pattern: ACCOUNT },
-  }),
+  movements: orderedListQuery(movementFilters),
+  movementsCsv: {
+    type: 'object',
+    additionalProperties: false,
+    properties: { ...movementFilters, includeMemo: { type: 'string', enum: ['true', 'false'] } },
+  } as const,
+  expectations: orderedListQuery(expectationFilters),
+  expectationsCsv: {
+    type: 'object',
+    additionalProperties: false,
+    properties: { ...expectationFilters },
+  } as const,
   expectationByReference: {
     type: 'object',
     additionalProperties: false,
@@ -76,12 +121,20 @@ export const query = {
       reference: { type: 'string', minLength: 1, maxLength: 256, description: 'The expectation reference.' },
     },
   } as const,
-  exceptions: listQuery({
-    status: { enum: ['open', 'resolved', 'dismissed'] },
-    code: { enum: [...EXCEPTION_CODES] },
-    movementId: { type: 'string', minLength: 1, maxLength: 128 },
-    expectationId: { type: 'string', minLength: 1, maxLength: 128 },
-  }),
+  exceptions: orderedListQuery(exceptionFilters),
+  exceptionsCsv: {
+    type: 'object',
+    additionalProperties: false,
+    properties: { ...exceptionFilters },
+  } as const,
+  allocationsCsv: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      movementId: { type: 'string', minLength: 1, maxLength: 128 },
+      expectationId: { type: 'string', minLength: 1, maxLength: 128 },
+    },
+  } as const,
   events: listQuery({ type: { type: 'string', minLength: 1, maxLength: 512, description: 'Only these event types, comma separated, for example `expectation.settled,expectation.cancelled`.' } }),
   schedules: {
     type: 'object',
@@ -100,12 +153,35 @@ export const query = {
       outcome: { enum: ['success', 'failure'] },
     },
   },
-  journal: listQuery({ ...range, entityId: { type: 'string', minLength: 1, maxLength: 100 } }),
+  journal: orderedListQuery({ ...range, entityId: { type: 'string', minLength: 1, maxLength: 100 } }),
   journalCsv: {
     type: 'object',
     additionalProperties: false,
-    properties: { ...range, entityId: { type: 'string', minLength: 1, maxLength: 100 } },
+    properties: { ...range, entityId: { type: 'string', minLength: 1, maxLength: 100 }, inReportingCurrency: { type: 'boolean' } },
   },
+  openings: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      network: { type: 'string', minLength: 1, maxLength: 64 },
+      account: { type: 'string', pattern: ACCOUNT },
+      limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, default: DEFAULT_LIMIT },
+    },
+  } as const,
+  operatorKeys: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      tenant: { type: 'string', minLength: 1, maxLength: 128 },
+    },
+  } as const,
+  audit: orderedListQuery({
+    keyId: { type: 'string', minLength: 1, maxLength: 128 },
+    subjectId: { type: 'string', minLength: 1, maxLength: 255 },
+    operationId: { type: 'string', minLength: 1, maxLength: 128 },
+    from: { type: 'string', format: 'date-time' },
+    to: { type: 'string', format: 'date-time' },
+  }),
   decisionReplay: {
     type: 'object',
     additionalProperties: false,
@@ -331,11 +407,11 @@ const str = { type: 'string' }
 const int = { type: 'integer' }
 const time = { type: 'string', format: 'date-time' }
 const amount = { type: 'string', pattern: AMOUNT }
-const record = (properties: Record<string, object>) => ({
+const record = (properties: Record<string, object>, optional: Record<string, object> = {}) => ({
   type: 'object',
   additionalProperties: false,
   required: Object.keys(properties),
-  properties,
+  properties: { ...properties, ...optional },
 })
 
 const PROBLEM_CODES: readonly ProblemCode[] = [
@@ -356,6 +432,10 @@ const PROBLEM_CODES: readonly ProblemCode[] = [
   'invalid_replay',
   'config_managed',
   'has_open_expectations',
+  'entity_exists',
+  'account_assigned',
+  'invalid_key',
+  'invalid_export',
   'internal',
   'not_supported',
   'too_many_requests',
@@ -439,6 +519,11 @@ export const components = {
     metadata: { type: 'object', additionalProperties: str },
     createdAt: time,
     updatedAt: time,
+  }, { scheduleId: str, schedulePeriod: nullable(str) }),
+  ReversedAllocation: record({
+    id: str, movementId: str, expectationId: str, amount, asset: str, strategy: str,
+    score: nullable({ type: 'number' }), decision: nullable({}), createdAt: time,
+    reversedAt: time, reversalReason: str,
   }),
   Allocation: record({
     id: str,
@@ -533,6 +618,10 @@ export const components = {
       allocation: { type: 'null' },
     }),
   }),
+  AllocationReversedEvent: record({
+    id: str, seq: int, type: { const: 'allocation.reversed' }, subjectId: str, createdAt: time,
+    data: record({ allocation: ref('ReversedAllocation'), expectation: ref('Expectation'), movement: ref('Movement') }),
+  }),
   ExpectationAmendedEvent: record({
     id: str,
     seq: int,
@@ -612,6 +701,7 @@ export const components = {
       ref('ExpectationPartiallyPaidEvent'),
       ref('ExpectationSettledEvent'),
       ref('ExpectationCancelledEvent'),
+      ref('AllocationReversedEvent'),
       ref('ExpectationAmendedEvent'),
       ref('ExceptionOpenedEvent'),
       ref('ExceptionResolvedEvent'),
@@ -627,6 +717,7 @@ export const components = {
         'expectation.partially_paid': '#/components/schemas/ExpectationPartiallyPaidEvent',
         'expectation.settled': '#/components/schemas/ExpectationSettledEvent',
         'expectation.cancelled': '#/components/schemas/ExpectationCancelledEvent',
+        'allocation.reversed': '#/components/schemas/AllocationReversedEvent',
         'expectation.amended': '#/components/schemas/ExpectationAmendedEvent',
         'exception.opened': '#/components/schemas/ExceptionOpenedEvent',
         'exception.resolved': '#/components/schemas/ExceptionResolvedEvent',
@@ -768,6 +859,69 @@ export const components = {
     movementsDecided: int,
     errors: { type: 'array', items: ref('RoundError') },
   }),
+  Entity: record({
+    id: str,
+    name: str,
+    createdAt: time,
+  }),
+  EntityList: record({ data: { type: 'array', items: ref('Entity') } }),
+  AccountEntity: record({
+    tenantId: str,
+    network: str,
+    account: str,
+    entityId: str,
+    createdAt: time,
+  }),
+  AccountEntityList: record({ data: { type: 'array', items: ref('AccountEntity') } }),
+  AccountOpening: record({
+    id: str,
+    tenantId: str,
+    network: str,
+    account: str,
+    ledger: int,
+    occurredAt: time,
+    note: nullable(str),
+    balances: {
+      type: 'array',
+      items: record({ asset: str, amount: str, lastModifiedLedger: nullable(int) }),
+    },
+    createdAt: time,
+  }),
+  AccountOpeningList: record({ data: { type: 'array', items: ref('AccountOpening') } }),
+  ApiKeySummary: record({
+    id: str,
+    tenant: str,
+    label: str,
+    scopes: { type: 'array', items: str },
+    createdAt: time,
+    revokedAt: nullable(time),
+    lastUsedAt: nullable(time),
+  }),
+  ApiKeyCreated: record({
+    id: str,
+    tenant: str,
+    label: str,
+    scopes: { type: 'array', items: str },
+    key: str,
+    createdAt: time,
+  }),
+  ApiKeyList: record({ data: { type: 'array', items: ref('ApiKeySummary') } }),
+  ApiWriteAuditEntry: record({
+    seq: int,
+    requestId: str,
+    tenantId: str,
+    startedAt: time,
+    finishedAt: nullable(time),
+    keyId: str,
+    keyLabel: nullable(str),
+    method: { enum: ['POST', 'DELETE'] },
+    operationId: str,
+    subjectId: nullable(str),
+    bodySha256: nullable(str),
+    statusCode: nullable(int),
+    problemCode: nullable(str),
+  }),
+  ApiWriteAuditList: record({ data: { type: 'array', items: ref('ApiWriteAuditEntry') }, next: nullable(int) }),
   Round: record({
     id: str,
     tenantId: str,
@@ -790,11 +944,61 @@ export const components = {
 export { ref }
 
 
+export const entityBody = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'name'],
+  properties: {
+    id: { type: 'string', minLength: 1, maxLength: 128 },
+    name: { type: 'string', minLength: 1, maxLength: 200 },
+  },
+} as const
+
+export const entityAccountBody = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['account'],
+  properties: {
+    account: { type: 'string', pattern: ACCOUNT },
+    network: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-z0-9][a-z0-9-]*$' },
+  },
+} as const
+
+export const operatorKeyBody = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['tenant', 'label', 'scopes'],
+  properties: {
+    tenant: { type: 'string', minLength: 1, maxLength: 128 },
+    label: { type: 'string', minLength: 1, maxLength: 80 },
+    scopes: { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1 },
+  },
+} as const
+
+export const exportBody = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    from: { type: 'string', format: 'date-time' },
+    to: { type: 'string', format: 'date-time' },
+    entityId: { type: 'string', minLength: 1, maxLength: 100 },
+    account: { type: 'string', pattern: ACCOUNT },
+    asset: { type: 'string', minLength: 1, maxLength: 200 },
+    currency: { type: 'string', minLength: 1, maxLength: 16 },
+    ledger: { type: 'string', minLength: 1, maxLength: 200 },
+    includeUnmatched: { type: 'string', enum: ['true', 'false'] },
+    accountMap: { type: 'object', additionalProperties: { type: 'string', minLength: 1 } },
+    commodityMap: { type: 'object', additionalProperties: { type: 'string', minLength: 1 } },
+  },
+} as const
+
 export const scheduleBody = {
   type: 'object',
   additionalProperties: false,
   required: ['referencePattern','account','amount','cadence','startAt'],
   properties: {
+    dueAfterDays: { type: 'integer', minimum: 0, maximum: 3650000 },
+    expiresAfterDays: { type: 'integer', minimum: 0, maximum: 3650000 },
     referencePattern: { type: 'string', minLength: 1 },
     account: { type: 'string', minLength: 1 },
     amount: { type: 'string', pattern: '^[0-9]+(\\.[0-9]+)?$' },
@@ -806,7 +1010,7 @@ export const scheduleBody = {
       oneOf: [
         { type: 'object', additionalProperties: false, required: ['kind'], properties: { kind: { const: 'daily' } } },
         { type: 'object', additionalProperties: false, required: ['kind','day'], properties: { kind: { const: 'weekly' }, day: { type: 'integer', minimum: 0, maximum: 6 } } },
-        { type: 'object', additionalProperties: false, required: ['kind','day'], properties: { kind: { const: 'monthly' }, day: { type: 'integer', minimum: 1, maximum: 28 } } },
+        { type: 'object', additionalProperties: false, required: ['kind','day'], properties: { kind: { const: 'monthly' }, day: { type: 'integer', minimum: 1, maximum: 31 } } },
       ],
     },
     startAt: { type: 'string', format: 'date-time' },

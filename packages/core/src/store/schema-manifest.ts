@@ -6,8 +6,8 @@ export interface SchemaDifference {
   readonly kind: SchemaObjectKind
   readonly name: string
   readonly status: 'missing' | 'extra' | 'different'
-  readonly expected?: string
-  readonly actual?: string
+  readonly expected?: string | undefined
+  readonly actual?: string | undefined
 }
 
 export interface SchemaCheckResult {
