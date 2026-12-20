@@ -2222,7 +2222,7 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
         )
       }
       for (const c of deferredCursors) {
-        const val = c.network === 'event' && c.source === 'webhook'
+        const val = c.network === 'nostro' && c.source === 'outbox'
           ? String(mapEventSeq(Number(c.value)))
           : c.value
         db.prepare('INSERT OR REPLACE INTO cursors (tenant_id, network, source, account, cursor, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(

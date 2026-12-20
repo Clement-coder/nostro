@@ -166,7 +166,7 @@ describe('nostro migrate', () => {
   it('dumps a tenant to NDJSON and loads it into a fresh database, reporting omitted API keys', async () => {
     const srcCwd = await migrated()
     await nostro(srcCwd, ['expect', 'INV-DUMP', '--account', A, '--amount', '25', '--tenant', 'acme'])
-    await nostro(srcCwd, ['keys', 'create', '--tenant', 'acme', '--label', 'ci'])
+    await nostro(srcCwd, ['keys', 'create', '--tenant', 'acme', '--label', 'ci', '--scopes', 'read'])
 
     const dumpFile = join(srcCwd, 'acme.ndjson')
     const dumped = await nostro(srcCwd, ['dump', '--tenant', 'acme', '--output', dumpFile])

@@ -2442,7 +2442,7 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
         ])
       }
       for (const c of deferredCursors) {
-        const val = c.network === 'event' && c.source === 'webhook'
+        const val = c.network === 'nostro' && c.source === 'outbox'
           ? String(mapEventSeq(Number(c.value)))
           : c.value
         await exec(`INSERT INTO ${this.s}.cursors (tenant_id, network, source, account, \`cursor\`, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE \`cursor\` = VALUES(\`cursor\`)`, [

@@ -1679,7 +1679,7 @@ export class MemoryStore extends MemoryReader implements LoadableStore, TenantAd
             draft.accrualModes.set(tenantId, rec.data.enabled)
             break
           case 'event': {
-            const newSeq = ++draft.seq
+            const newSeq = ++draft.eventSeq
             eventSeqMap.set(rec.data.seq, newSeq)
             draft.events.set(rec.data.id, Object.freeze({ ...rec.data, tenantId, seq: newSeq }))
             break
@@ -1715,7 +1715,7 @@ export class MemoryStore extends MemoryReader implements LoadableStore, TenantAd
         draft.eventPrunedThrough.set(tenantId, mapEventSeq(deferredPruneThrough))
       }
       for (const c of deferredCursors) {
-        const val = c.network === 'event' && c.source === 'webhook'
+        const val = c.network === 'nostro' && c.source === 'outbox'
           ? String(mapEventSeq(Number(c.value)))
           : c.value
         draft.cursors.set(key(tenantId, c.network, c.source, c.account), val)

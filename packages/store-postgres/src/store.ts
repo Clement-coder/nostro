@@ -2564,7 +2564,7 @@ export class PostgresStore extends PgReader implements MigratableStore, Loadable
         ])
       }
       for (const c of deferredCursors) {
-        const val = c.network === 'event' && c.source === 'webhook'
+        const val = c.network === 'nostro' && c.source === 'outbox'
           ? String(mapEventSeq(Number(c.value)))
           : c.value
         await exec(`INSERT INTO ${this.s}.cursors (tenant_id, network, source, account, cursor, updated_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (tenant_id, network, source, account) DO UPDATE SET cursor = EXCLUDED.cursor`, [
