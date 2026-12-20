@@ -1,6 +1,6 @@
 import type { ExpectationStatus } from '@nostro-labs/nostro'
-import { isAccountId, isValidAccountId, muxedAddress, sumAmounts } from '@nostro-labs/nostro'
-import { COMMON, UsageError, afterSeq, integer, machineFormat, positionals, string, tenant } from '../args.js'
+import { InvalidAssetError, Money, NATIVE, PrecisionError, isAccountId, isValidAccountId, muxedAddress, parseAsset, sumAmounts } from '@nostro-labs/nostro'
+import { COMMON, UsageError, afterSeq, date, flag, integer, machineFormat, positionals, string, tenant } from '../args.js'
 import { withBackend } from '../backend.js'
 import type { Command } from '../command.js'
 import { COMMON_HELP } from '../command.js'
@@ -18,6 +18,17 @@ export const expectations: Command = {
 Options:
   --status <s,...>    open, partially_paid, settled and/or cancelled (default: all)
   --account <G...>    Only this account's
+  --asset <id>        native or CODE:ISSUER or contract:C...
+  --direction <d>     credit or debit
+  --amount <n>        Exact amount (requires --asset)
+  --min-amount <n>    Minimum amount, inclusive (requires --asset)
+  --max-amount <n>    Maximum amount, inclusive (requires --asset)
+  --decimals <n>      Decimals for contract: assets
+  --due-from <date>   Due on or after this date
+  --due-to <date>     Due strictly before this date
+  --overdue           Only open or partially_paid expectations past due
+  --reference-prefix <p> Reference starting with this literal prefix
+  --order <dir>       asc (default) or desc
   --limit <n>         At most this many (default 100)
   --after <seq>       Only records after this seq: pass the last seq of the previous page
   --jsonl             One JSON record per line, for streaming; --json prints one array
@@ -26,6 +37,17 @@ ${COMMON_HELP}`,
     ...COMMON,
     status: { type: 'string' },
     account: { type: 'string' },
+    asset: { type: 'string' },
+    direction: { type: 'string' },
+    amount: { type: 'string' },
+    'min-amount': { type: 'string' },
+    'max-amount': { type: 'string' },
+    decimals: { type: 'string' },
+    'due-from': { type: 'string' },
+    'due-to': { type: 'string' },
+    overdue: { type: 'boolean' },
+    'reference-prefix': { type: 'string' },
+    order: { type: 'string' },
     limit: { type: 'string' },
     after: { type: 'string' },
     jsonl: { type: 'boolean' },
@@ -43,14 +65,67 @@ ${COMMON_HELP}`,
     const account = string(args, 'account')
     if (account !== undefined && !isAccountId(account)) throw new UsageError('--account must be a G... account id.')
     if (account !== undefined && !isValidAccountId(account)) throw new UsageError('--account has an invalid checksum; check the account id.')
+    const direction = string(args, 'direction')
+    if (direction !== undefined && direction !== 'credit' && direction !== 'debit') {
+      throw new UsageError('--direction takes credit or debit.')
+    }
+    const order = string(args, 'order')
+    if (order !== undefined && order !== 'asc' && order !== 'desc') {
+      throw new UsageError('--order takes asc or desc.')
+    }
+    const assetRaw = string(args, 'asset')
+    if (assetRaw !== undefined && assetRaw !== 'native') {
+      try {
+        parseAsset(assetRaw)
+      } catch (err) {
+        if (err instanceof InvalidAssetError) throw new UsageError(err.message)
+        throw err
+      }
+    }
+    const amount = string(args, 'amount')
+    const minAmount = string(args, 'min-amount')
+    const maxAmount = string(args, 'max-amount')
+    const decimals = string(args, 'decimals') === undefined ? undefined : integer(args, 'decimals', 7, 0, 38)
+    const hasAmount = amount !== undefined || minAmount !== undefined || maxAmount !== undefined
+    if (hasAmount && assetRaw === undefined) throw new UsageError('--amount, --min-amount and --max-amount require --asset.')
+    if (hasAmount && assetRaw!.startsWith('contract:') && decimals === undefined) {
+      throw new UsageError('contract: assets require --decimals with amount filters.')
+    }
+    if (hasAmount) {
+      const parsedAsset = assetRaw === 'native' ? NATIVE : parseAsset(assetRaw!)
+      for (const v of [amount, minAmount, maxAmount]) {
+        if (v === undefined) continue
+        try {
+          Money.parse(v, parsedAsset, decimals)
+        } catch (err) {
+          if (err instanceof PrecisionError) throw new UsageError(err.message)
+          throw err
+        }
+      }
+    }
+    const dueFrom = date(args, 'due-from')
+    const dueTo = date(args, 'due-to')
+    const overdue = flag(args, 'overdue')
+    const referencePrefix = string(args, 'reference-prefix')
 
     const rows = await withBackend(args, io, async (backend) => {
       const list = await backend.listExpectations({
         tenantId,
         limit,
         ...(after === undefined ? {} : { afterSeq: after }),
+        ...(order === undefined ? {} : { order }),
         ...(status === undefined ? {} : { status }),
         ...(account === undefined ? {} : { account }),
+        ...(assetRaw === undefined ? {} : { asset: assetRaw }),
+        ...(direction === undefined ? {} : { direction }),
+        ...(amount === undefined ? {} : { amount }),
+        ...(minAmount === undefined ? {} : { minAmount }),
+        ...(maxAmount === undefined ? {} : { maxAmount }),
+        ...(decimals === undefined ? {} : { decimals }),
+        ...(dueFrom === undefined ? {} : { dueFrom }),
+        ...(dueTo === undefined ? {} : { dueTo }),
+        ...(overdue ? { overdue: true } : {}),
+        ...(referencePrefix === undefined ? {} : { referencePrefix }),
       })
       const out = []
       for (const e of list) {

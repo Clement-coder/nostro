@@ -16,6 +16,50 @@
           ],
           "type": "object"
         },
+        "AccountEntity": {
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "createdAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "entityId": {
+              "type": "string"
+            },
+            "network": {
+              "type": "string"
+            },
+            "tenantId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tenantId",
+            "network",
+            "account",
+            "entityId",
+            "createdAt"
+          ],
+          "type": "object"
+        },
+        "AccountEntityList": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "items": {
+                "$ref": "#/components/schemas/AccountEntity"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "data"
+          ],
+          "type": "object"
+        },
         "AccountLedgerLine": {
           "properties": {
             "amount": {
@@ -110,6 +154,101 @@
           ],
           "type": "object"
         },
+        "AccountOpening": {
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "balances": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "amount": {
+                    "type": "string"
+                  },
+                  "asset": {
+                    "type": "string"
+                  },
+                  "lastModifiedLedger": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "asset",
+                  "amount",
+                  "lastModifiedLedger"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "createdAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "ledger": {
+              "type": "integer"
+            },
+            "network": {
+              "type": "string"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "occurredAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "tenantId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "tenantId",
+            "network",
+            "account",
+            "ledger",
+            "occurredAt",
+            "note",
+            "balances",
+            "createdAt"
+          ],
+          "type": "object"
+        },
+        "AccountOpeningList": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "items": {
+                "$ref": "#/components/schemas/AccountOpening"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "data"
+          ],
+          "type": "object"
+        },
         "Allocation": {
           "additionalProperties": false,
           "properties": {
@@ -169,56 +308,6 @@
             "score",
             "decision",
             "createdAt"
-          ],
-          "type": "object"
-        },
-        "AllocationReversedEvent": {
-          "additionalProperties": false,
-          "properties": {
-            "createdAt": {
-              "format": "date-time",
-              "type": "string"
-            },
-            "data": {
-              "additionalProperties": false,
-              "properties": {
-                "allocation": {
-                  "$ref": "#/components/schemas/ReversedAllocation"
-                },
-                "expectation": {
-                  "$ref": "#/components/schemas/Expectation"
-                },
-                "movement": {
-                  "$ref": "#/components/schemas/Movement"
-                }
-              },
-              "required": [
-                "allocation",
-                "expectation",
-                "movement"
-              ],
-              "type": "object"
-            },
-            "id": {
-              "type": "string"
-            },
-            "seq": {
-              "type": "integer"
-            },
-            "subjectId": {
-              "type": "string"
-            },
-            "type": {
-              "const": "allocation.reversed"
-            }
-          },
-          "required": [
-            "id",
-            "seq",
-            "type",
-            "subjectId",
-            "createdAt",
-            "data"
           ],
           "type": "object"
         },
@@ -345,6 +434,246 @@
           },
           "required": [
             "reason"
+          ],
+          "type": "object"
+        },
+        "ApiKeyCreated": {
+          "additionalProperties": false,
+          "properties": {
+            "createdAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "scopes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "tenant": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "tenant",
+            "label",
+            "scopes",
+            "key",
+            "createdAt"
+          ],
+          "type": "object"
+        },
+        "ApiKeyList": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "items": {
+                "$ref": "#/components/schemas/ApiKeySummary"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "data"
+          ],
+          "type": "object"
+        },
+        "ApiKeySummary": {
+          "additionalProperties": false,
+          "properties": {
+            "createdAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "lastUsedAt": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "revokedAt": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "scopes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "tenant": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "tenant",
+            "label",
+            "scopes",
+            "createdAt",
+            "revokedAt",
+            "lastUsedAt"
+          ],
+          "type": "object"
+        },
+        "ApiWriteAuditEntry": {
+          "additionalProperties": false,
+          "properties": {
+            "bodySha256": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "finishedAt": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "keyId": {
+              "type": "string"
+            },
+            "keyLabel": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "method": {
+              "enum": [
+                "POST",
+                "DELETE"
+              ]
+            },
+            "operationId": {
+              "type": "string"
+            },
+            "problemCode": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "startedAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "statusCode": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "subjectId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "tenantId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "seq",
+            "requestId",
+            "tenantId",
+            "startedAt",
+            "finishedAt",
+            "keyId",
+            "keyLabel",
+            "method",
+            "operationId",
+            "subjectId",
+            "bodySha256",
+            "statusCode",
+            "problemCode"
+          ],
+          "type": "object"
+        },
+        "ApiWriteAuditList": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "items": {
+                "$ref": "#/components/schemas/ApiWriteAuditEntry"
+              },
+              "type": "array"
+            },
+            "next": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "data",
+            "next"
           ],
           "type": "object"
         },
@@ -604,7 +933,6 @@
               "type": "string"
             },
             "cadence": {
-              "description": "Daily, weekly or monthly. Monthly days 1–31 clamp to the last day of shorter months.",
               "type": "object"
             },
             "direction": {
@@ -614,20 +942,9 @@
               ],
               "type": "string"
             },
-            "dueAfterDays": {
-              "default": 0,
-              "maximum": 3650000,
-              "minimum": 0,
-              "type": "integer"
-            },
             "endAt": {
               "format": "date-time",
               "type": "string"
-            },
-            "expiresAfterDays": {
-              "maximum": 3650000,
-              "minimum": 0,
-              "type": "integer"
             },
             "memo": {
               "type": "object"
@@ -754,10 +1071,45 @@
           ],
           "type": "object"
         },
+        "Entity": {
+          "additionalProperties": false,
+          "properties": {
+            "createdAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "createdAt"
+          ],
+          "type": "object"
+        },
+        "EntityList": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "items": {
+                "$ref": "#/components/schemas/Entity"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "data"
+          ],
+          "type": "object"
+        },
         "Event": {
           "discriminator": {
             "mapping": {
-              "allocation.reversed": "#/components/schemas/AllocationReversedEvent",
               "exception.dismissed": "#/components/schemas/ExceptionDismissedEvent",
               "exception.opened": "#/components/schemas/ExceptionOpenedEvent",
               "exception.resolved": "#/components/schemas/ExceptionResolvedEvent",
@@ -784,9 +1136,6 @@
             },
             {
               "$ref": "#/components/schemas/ExpectationCancelledEvent"
-            },
-            {
-              "$ref": "#/components/schemas/AllocationReversedEvent"
             },
             {
               "$ref": "#/components/schemas/ExpectationAmendedEvent"
@@ -1255,19 +1604,6 @@
             },
             "reference": {
               "type": "string"
-            },
-            "scheduleId": {
-              "type": "string"
-            },
-            "schedulePeriod": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
             },
             "seq": {
               "type": "integer"
@@ -2448,6 +2784,10 @@
                 "invalid_replay",
                 "config_managed",
                 "has_open_expectations",
+                "entity_exists",
+                "account_assigned",
+                "invalid_key",
+                "invalid_export",
                 "internal",
                 "not_supported",
                 "too_many_requests"
@@ -2714,73 +3054,6 @@
           ],
           "type": "object"
         },
-        "ReversedAllocation": {
-          "additionalProperties": false,
-          "properties": {
-            "amount": {
-              "pattern": "^[0-9]+(\\.[0-9]+)?$",
-              "type": "string"
-            },
-            "asset": {
-              "type": "string"
-            },
-            "createdAt": {
-              "format": "date-time",
-              "type": "string"
-            },
-            "decision": {
-              "anyOf": [
-                {},
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "expectationId": {
-              "type": "string"
-            },
-            "id": {
-              "type": "string"
-            },
-            "movementId": {
-              "type": "string"
-            },
-            "reversalReason": {
-              "type": "string"
-            },
-            "reversedAt": {
-              "format": "date-time",
-              "type": "string"
-            },
-            "score": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "strategy": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "id",
-            "movementId",
-            "expectationId",
-            "amount",
-            "asset",
-            "strategy",
-            "score",
-            "decision",
-            "createdAt",
-            "reversedAt",
-            "reversalReason"
-          ],
-          "type": "object"
-        },
         "Rewind": {
           "additionalProperties": false,
           "properties": {
@@ -2964,7 +3237,6 @@
               "type": "string"
             },
             "cadence": {
-              "description": "Daily, weekly or monthly. Monthly days 1–31 clamp to the last day of shorter months.",
               "type": "object"
             },
             "createdAt": {
@@ -2977,12 +3249,6 @@
                 "debit"
               ],
               "type": "string"
-            },
-            "dueAfterDays": {
-              "default": 0,
-              "maximum": 3650000,
-              "minimum": 0,
-              "type": "integer"
             },
             "endAt": {
               "anyOf": [
@@ -3000,17 +3266,6 @@
                 {
                   "format": "date-time",
                   "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "expiresAfterDays": {
-              "anyOf": [
-                {
-                  "minimum": 0,
-                  "type": "integer"
                 },
                 {
                   "type": "null"
@@ -3557,36 +3812,186 @@
           "summary": "Stop syncing an account. Its movements, expectations and cursor are kept."
         }
       },
-      "/v1/allocations/{id}/reverse": {
-        "post": {
-          "operationId": "reverseAllocation",
+      "/v1/allocations.csv": {
+        "get": {
+          "operationId": "exportAllocationsCsv",
           "parameters": [
             {
-              "description": "The allocation's id.",
-              "in": "path",
-              "name": "id",
-              "required": true,
+              "in": "query",
+              "name": "movementId",
+              "required": false,
               "schema": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "expectationId",
+              "required": false,
+              "schema": {
+                "maxLength": 128,
+                "minLength": 1,
                 "type": "string"
               }
             }
           ],
-          "requestBody": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CancelExpectationBody"
+          "responses": {
+            "200": {
+              "content": {
+                "text/csv": {
+                  "schema": {
+                    "type": "string"
+                  }
                 }
+              },
+              "description": "CSV"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "Stream allocations as CSV"
+        }
+      },
+      "/v1/audit": {
+        "get": {
+          "operationId": "listAuditWrites",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "after",
+              "required": false,
+              "schema": {
+                "description": "Return records after this `seq`: the `next` of the previous page.",
+                "minimum": 0,
+                "type": "integer"
               }
             },
-            "required": true
-          },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 100,
+                "maximum": 500,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "order",
+              "required": false,
+              "schema": {
+                "default": "asc",
+                "description": "Page direction by `seq`.",
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
+              }
+            },
+            {
+              "in": "query",
+              "name": "keyId",
+              "required": false,
+              "schema": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "subjectId",
+              "required": false,
+              "schema": {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "operationId",
+              "required": false,
+              "schema": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "from",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "to",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            }
+          ],
           "responses": {
             "200": {
               "content": {
                 "application/json": {
                   "schema": {
-                    "$ref": "#/components/schemas/ReversedAllocation"
+                    "$ref": "#/components/schemas/ApiWriteAuditList"
                   }
                 }
               },
@@ -3622,36 +4027,6 @@
               },
               "description": "The API key lacks the scope this operation needs (`forbidden`)."
             },
-            "404": {
-              "content": {
-                "application/problem+json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/Problem"
-                  }
-                }
-              },
-              "description": "Unknown allocation."
-            },
-            "409": {
-              "content": {
-                "application/problem+json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/Problem"
-                  }
-                }
-              },
-              "description": "Already reversed, refunded or accounting period closed."
-            },
-            "422": {
-              "content": {
-                "application/problem+json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/Problem"
-                  }
-                }
-              },
-              "description": "A reversal reason is required."
-            },
             "500": {
               "content": {
                 "application/problem+json": {
@@ -3666,11 +4041,11 @@
           "security": [
             {
               "apiKey": [
-                "exceptions"
+                "audit"
               ]
             }
           ],
-          "summary": "Reverse an allocation and reopen its payment for review"
+          "summary": "List API write audit entries for the caller tenant"
         }
       },
       "/v1/chart/move": {
@@ -3928,6 +4303,391 @@
           "summary": "Replay recorded decisions read-only with proposed matching options"
         }
       },
+      "/v1/entities": {
+        "get": {
+          "operationId": "listEntities",
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/EntityList"
+                  }
+                }
+              },
+              "description": "OK"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "List entities for the caller tenant"
+        },
+        "post": {
+          "operationId": "createEntity",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "maxLength": 200,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "201": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Entity"
+                  }
+                }
+              },
+              "description": "Created",
+              "headers": {
+                "location": {
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "409": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "An entity with this id already exists (`entity_exists`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "accounts"
+              ]
+            }
+          ],
+          "summary": "Create an entity"
+        }
+      },
+      "/v1/entities/{id}/accounts": {
+        "get": {
+          "operationId": "listEntityAccounts",
+          "parameters": [
+            {
+              "description": "The entity's id.",
+              "in": "path",
+              "name": "id",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/AccountEntityList"
+                  }
+                }
+              },
+              "description": "OK"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "404": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Unknown entity (`not_found`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "List accounts assigned to an entity"
+        },
+        "post": {
+          "operationId": "assignEntityAccount",
+          "parameters": [
+            {
+              "description": "The entity's id.",
+              "in": "path",
+              "name": "id",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "account": {
+                      "pattern": "^G[A-Z2-7]{55}$",
+                      "type": "string"
+                    },
+                    "network": {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "pattern": "^[a-z0-9][a-z0-9-]*$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "account"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "201": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/AccountEntity"
+                  }
+                }
+              },
+              "description": "Assigned",
+              "headers": {
+                "location": {
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "404": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Unknown entity (`not_found`)."
+            },
+            "409": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Account is already assigned to an entity (`account_assigned`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "accounts"
+              ]
+            }
+          ],
+          "summary": "Assign a wallet account to an entity"
+        }
+      },
       "/v1/events": {
         "get": {
           "operationId": "listEvents",
@@ -4064,6 +4824,19 @@
             },
             {
               "in": "query",
+              "name": "order",
+              "required": false,
+              "schema": {
+                "default": "asc",
+                "description": "Page direction by `seq`.",
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
+              }
+            },
+            {
+              "in": "query",
               "name": "status",
               "required": false,
               "schema": {
@@ -4181,6 +4954,131 @@
             }
           ],
           "summary": "Exceptions, in the order they were opened"
+        }
+      },
+      "/v1/exceptions.csv": {
+        "get": {
+          "operationId": "exportExceptionsCsv",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "status",
+              "required": false,
+              "schema": {
+                "enum": [
+                  "open",
+                  "resolved",
+                  "dismissed"
+                ]
+              }
+            },
+            {
+              "in": "query",
+              "name": "code",
+              "required": false,
+              "schema": {
+                "enum": [
+                  "UNMATCHED_NO_CANDIDATE",
+                  "AMBIGUOUS_MATCH",
+                  "WRONG_ASSET",
+                  "OVERPAYMENT",
+                  "DUPLICATE_PAYMENT",
+                  "PARTIAL_UNRESOLVED",
+                  "LATE_BEYOND_WINDOW",
+                  "EXPECTATION_EXPIRED",
+                  "MEMO_MISSING",
+                  "MEMO_MALFORMED",
+                  "MEMO_TRUNCATED",
+                  "UNEXPECTED_CREDIT",
+                  "UNEXPECTED_DEBIT",
+                  "REFUND_UNLINKED",
+                  "BALANCE_ATTESTATION_FAILED",
+                  "SOURCE_GAP_DETECTED",
+                  "ENRICHMENT_MISSING"
+                ]
+              }
+            },
+            {
+              "in": "query",
+              "name": "movementId",
+              "required": false,
+              "schema": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "expectationId",
+              "required": false,
+              "schema": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "text/csv": {
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              },
+              "description": "CSV"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "Stream exceptions as CSV"
         }
       },
       "/v1/exceptions/resolve": {
@@ -4719,6 +5617,19 @@
             },
             {
               "in": "query",
+              "name": "order",
+              "required": false,
+              "schema": {
+                "default": "asc",
+                "description": "Page direction by `seq`.",
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
+              }
+            },
+            {
+              "in": "query",
               "name": "status",
               "required": false,
               "schema": {
@@ -4733,6 +5644,105 @@
               "required": false,
               "schema": {
                 "pattern": "^G[A-Z2-7]{55}$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "asset",
+              "required": false,
+              "schema": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "direction",
+              "required": false,
+              "schema": {
+                "enum": [
+                  "credit",
+                  "debit"
+                ]
+              }
+            },
+            {
+              "in": "query",
+              "name": "amount",
+              "required": false,
+              "schema": {
+                "pattern": "^[0-9]+(\\.[0-9]+)?$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "minAmount",
+              "required": false,
+              "schema": {
+                "pattern": "^[0-9]+(\\.[0-9]+)?$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "maxAmount",
+              "required": false,
+              "schema": {
+                "pattern": "^[0-9]+(\\.[0-9]+)?$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "decimals",
+              "required": false,
+              "schema": {
+                "description": "Required with amount filters for `contract:` assets.",
+                "maximum": 38,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "dueFrom",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "dueTo",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "overdue",
+              "required": false,
+              "schema": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "referencePrefix",
+              "required": false,
+              "schema": {
+                "maxLength": 256,
+                "minLength": 1,
                 "type": "string"
               }
             }
@@ -5022,6 +6032,191 @@
             }
           ],
           "summary": "Record what you are owed, or will pay"
+        }
+      },
+      "/v1/expectations.csv": {
+        "get": {
+          "operationId": "exportExpectationsCsv",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "status",
+              "required": false,
+              "schema": {
+                "description": "One or more, comma separated.",
+                "pattern": "^(open|partially_paid|settled|cancelled)(,(open|partially_paid|settled|cancelled))*$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "account",
+              "required": false,
+              "schema": {
+                "pattern": "^G[A-Z2-7]{55}$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "asset",
+              "required": false,
+              "schema": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "direction",
+              "required": false,
+              "schema": {
+                "enum": [
+                  "credit",
+                  "debit"
+                ]
+              }
+            },
+            {
+              "in": "query",
+              "name": "amount",
+              "required": false,
+              "schema": {
+                "pattern": "^[0-9]+(\\.[0-9]+)?$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "minAmount",
+              "required": false,
+              "schema": {
+                "pattern": "^[0-9]+(\\.[0-9]+)?$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "maxAmount",
+              "required": false,
+              "schema": {
+                "pattern": "^[0-9]+(\\.[0-9]+)?$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "decimals",
+              "required": false,
+              "schema": {
+                "description": "Required with amount filters for `contract:` assets.",
+                "maximum": 38,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "dueFrom",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "dueTo",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "overdue",
+              "required": false,
+              "schema": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "referencePrefix",
+              "required": false,
+              "schema": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "text/csv": {
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              },
+              "description": "CSV"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "Stream expectations as CSV"
         }
       },
       "/v1/expectations/batch": {
@@ -5796,6 +6991,172 @@
           "summary": "Cancel an open expectation with no allocations"
         }
       },
+      "/v1/exports/{format}": {
+        "post": {
+          "operationId": "exportAccounting",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "format",
+              "required": true,
+              "schema": {
+                "enum": [
+                  "quickbooks",
+                  "xero",
+                  "beancount",
+                  "ofx"
+                ]
+              }
+            }
+          ],
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "account": {
+                      "pattern": "^G[A-Z2-7]{55}$",
+                      "type": "string"
+                    },
+                    "accountMap": {
+                      "additionalProperties": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "asset": {
+                      "maxLength": 200,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "commodityMap": {
+                      "additionalProperties": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "currency": {
+                      "maxLength": 16,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "entityId": {
+                      "maxLength": 100,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "from": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "includeUnmatched": {
+                      "enum": [
+                        "true",
+                        "false"
+                      ],
+                      "type": "string"
+                    },
+                    "ledger": {
+                      "maxLength": 200,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "to": {
+                      "format": "date-time",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "required": false
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/x-ofx": {
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "text/csv": {
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "text/plain": {
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              },
+              "description": "Export stream"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "422": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Invalid export options or missing map entry (`invalid_export`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "Stream an accounting export (`quickbooks`, `xero`, `beancount`, `ofx`)"
+        }
+      },
       "/v1/health": {
         "get": {
           "operationId": "health",
@@ -5846,6 +7207,19 @@
                 "maximum": 500,
                 "minimum": 1,
                 "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "order",
+              "required": false,
+              "schema": {
+                "default": "asc",
+                "description": "Page direction by `seq`.",
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
               }
             },
             {
@@ -6244,6 +7618,19 @@
             },
             {
               "in": "query",
+              "name": "order",
+              "required": false,
+              "schema": {
+                "default": "asc",
+                "description": "Page direction by `seq`.",
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
+              }
+            },
+            {
+              "in": "query",
               "name": "disposition",
               "required": false,
               "schema": {
@@ -6346,6 +7733,65 @@
                   "fee"
                 ]
               }
+            },
+            {
+              "in": "query",
+              "name": "asset",
+              "required": false,
+              "schema": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "direction",
+              "required": false,
+              "schema": {
+                "enum": [
+                  "credit",
+                  "debit"
+                ]
+              }
+            },
+            {
+              "in": "query",
+              "name": "amount",
+              "required": false,
+              "schema": {
+                "pattern": "^[0-9]+(\\.[0-9]+)?$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "minAmount",
+              "required": false,
+              "schema": {
+                "pattern": "^[0-9]+(\\.[0-9]+)?$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "maxAmount",
+              "required": false,
+              "schema": {
+                "pattern": "^[0-9]+(\\.[0-9]+)?$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "decimals",
+              "required": false,
+              "schema": {
+                "description": "Required with amount filters for `contract:` assets.",
+                "maximum": 38,
+                "minimum": 0,
+                "type": "integer"
+              }
             }
           ],
           "responses": {
@@ -6408,6 +7854,249 @@
             }
           ],
           "summary": "Movements, in ingest order"
+        }
+      },
+      "/v1/movements.csv": {
+        "get": {
+          "operationId": "exportMovementsCsv",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "disposition",
+              "required": false,
+              "schema": {
+                "enum": [
+                  "pending",
+                  "allocated",
+                  "partial",
+                  "exception",
+                  "ignored"
+                ]
+              }
+            },
+            {
+              "in": "query",
+              "name": "account",
+              "required": false,
+              "schema": {
+                "pattern": "^G[A-Z2-7]{55}$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "entityId",
+              "required": false,
+              "schema": {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "txHash",
+              "required": false,
+              "schema": {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "from",
+              "required": false,
+              "schema": {
+                "description": "Occurred on or after this instant.",
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "to",
+              "required": false,
+              "schema": {
+                "description": "Occurred strictly before this instant.",
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "fromLedger",
+              "required": false,
+              "schema": {
+                "description": "Ledger sequence on or after this value.",
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "toLedger",
+              "required": false,
+              "schema": {
+                "description": "Ledger sequence strictly before this value.",
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "counterparty",
+              "required": false,
+              "schema": {
+                "pattern": "^G[A-Z2-7]{55}$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "kind",
+              "required": false,
+              "schema": {
+                "enum": [
+                  "transfer",
+                  "mint",
+                  "burn",
+                  "clawback",
+                  "fee"
+                ]
+              }
+            },
+            {
+              "in": "query",
+              "name": "asset",
+              "required": false,
+              "schema": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "direction",
+              "required": false,
+              "schema": {
+                "enum": [
+                  "credit",
+                  "debit"
+                ]
+              }
+            },
+            {
+              "in": "query",
+              "name": "amount",
+              "required": false,
+              "schema": {
+                "pattern": "^[0-9]+(\\.[0-9]+)?$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "minAmount",
+              "required": false,
+              "schema": {
+                "pattern": "^[0-9]+(\\.[0-9]+)?$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "maxAmount",
+              "required": false,
+              "schema": {
+                "pattern": "^[0-9]+(\\.[0-9]+)?$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "decimals",
+              "required": false,
+              "schema": {
+                "description": "Required with amount filters for `contract:` assets.",
+                "maximum": 38,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "includeMemo",
+              "required": false,
+              "schema": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "text/csv": {
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              },
+              "description": "CSV"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "Stream movements as CSV"
         }
       },
       "/v1/movements/{id}": {
@@ -6589,6 +8278,387 @@
           },
           "security": [],
           "summary": "This document"
+        }
+      },
+      "/v1/openings": {
+        "get": {
+          "operationId": "listOpenings",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "network",
+              "required": false,
+              "schema": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "account",
+              "required": false,
+              "schema": {
+                "pattern": "^G[A-Z2-7]{55}$",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 100,
+                "maximum": 500,
+                "minimum": 1,
+                "type": "integer"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/AccountOpeningList"
+                  }
+                }
+              },
+              "description": "OK"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "List account openings for the caller tenant"
+        }
+      },
+      "/v1/operator/keys": {
+        "get": {
+          "operationId": "listOperatorKeys",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "tenant",
+              "required": false,
+              "schema": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ApiKeyList"
+                  }
+                }
+              },
+              "description": "OK"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "operator"
+              ]
+            }
+          ],
+          "summary": "List stored API keys across tenants or for one tenant"
+        },
+        "post": {
+          "operationId": "createOperatorKey",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "label": {
+                      "maxLength": 80,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "scopes": {
+                      "items": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "tenant": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tenant",
+                    "label",
+                    "scopes"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "201": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ApiKeyCreated"
+                  }
+                }
+              },
+              "description": "Created; plain key returned once with Cache-Control: no-store",
+              "headers": {
+                "cache-control": {
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "location": {
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "422": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Invalid key input or disallowed scope (`invalid_key`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "operator"
+              ]
+            }
+          ],
+          "summary": "Create a stored API key for a tenant"
+        }
+      },
+      "/v1/operator/keys/{id}": {
+        "delete": {
+          "operationId": "revokeOperatorKey",
+          "parameters": [
+            {
+              "description": "The API key's id.",
+              "in": "path",
+              "name": "id",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ApiKeySummary"
+                  }
+                }
+              },
+              "description": "OK"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "404": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Unknown key (`not_found`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "operator"
+              ]
+            }
+          ],
+          "summary": "Revoke a stored API key"
         }
       },
       "/v1/reports/balance-sheet": {
@@ -7911,56 +9981,6 @@
       }
     ],
     "webhooks": {
-      "allocation.reversed": {
-        "post": {
-          "parameters": [
-            {
-              "description": "HMAC-SHA256 signature: t=<unix_timestamp>,v1=<hex_signature>",
-              "in": "header",
-              "name": "Nostro-Signature",
-              "required": true,
-              "schema": {
-                "type": "string"
-              }
-            },
-            {
-              "description": "Unique event identifier",
-              "in": "header",
-              "name": "Nostro-Event-Id",
-              "required": true,
-              "schema": {
-                "type": "string"
-              }
-            },
-            {
-              "description": "The event type",
-              "in": "header",
-              "name": "Nostro-Event-Type",
-              "required": true,
-              "schema": {
-                "const": "allocation.reversed",
-                "type": "string"
-              }
-            }
-          ],
-          "requestBody": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AllocationReversedEvent"
-                }
-              }
-            },
-            "required": true
-          },
-          "responses": {
-            "200": {
-              "description": "The event was received and stored; any 2xx status acknowledges receipt."
-            }
-          },
-          "summary": "A payment allocation was reversed"
-        }
-      },
       "exception.dismissed": {
         "post": {
           "parameters": [

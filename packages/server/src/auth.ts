@@ -5,11 +5,16 @@
  * for another one's records, and a key without a scope gets 403 on the
  * routes that need it (see `scopes.ts`).
  */
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { Store } from '@nostro-labs/nostro'
-import { SCOPES, type Scope } from './scopes.js'
+import { ALL_SCOPES, SCOPES, type Scope } from './scopes.js'
 
-export { SCOPES, type Scope } from './scopes.js'
+export { ALL_SCOPES, SCOPES, type Scope } from './scopes.js'
+
+/** A key is `nstk_` and 43 characters of base64url: 256 random bits, and a prefix secret scanners can find. */
+export const KEY_PREFIX = 'nstk_'
+export const KEY_LABEL_MAX = 80
+export const TENANT_ID_PATTERN = /^[^[\]:\s]+$/
 
 /** Who a valid key is: its tenant, the scopes it carries, and an id for logs when one is known. */
 export interface Principal {
@@ -17,6 +22,9 @@ export interface Principal {
   readonly scopes: ReadonlySet<Scope>
   readonly keyId?: string
 }
+
+const keyLabels = new WeakMap<Principal, string | null>()
+export const principalLabel = (p: Principal | undefined): string | null => (p === undefined ? null : (keyLabels.get(p) ?? null))
 
 /** Returns the principal a bearer token belongs to, or `null`. A wrong and a revoked key both return `null`. */
 export type Authenticate = (token: string) => Principal | null | Promise<Principal | null>
@@ -44,8 +52,17 @@ export function apiKeys(keys: Readonly<Record<string, KeyGrant>>): Authenticate 
     const tenant = typeof grant === 'string' ? grant : grant.tenant
     const scopes = typeof grant === 'string' || grant.scopes === undefined ? SCOPES : grant.scopes
     if (tenant.trim() === '') throw new Error('Every API key needs a tenant.')
-    for (const s of scopes) if (!(SCOPES as readonly string[]).includes(s)) throw new Error(`Unknown scope: ${s}.`)
-    return { hash: digest(key), principal: { tenantId: tenant, scopes: new Set(scopes) } as Principal }
+    for (const s of scopes) if (!(ALL_SCOPES as readonly string[]).includes(s)) throw new Error(`Unknown scope: ${s}.`)
+    const principal: Principal = {
+      tenantId: tenant,
+      scopes: new Set(scopes),
+      keyId: `env:${digest(key).toString('hex').slice(0, 8)}`,
+    }
+    keyLabels.set(principal, null)
+    return {
+      hash: digest(key),
+      principal,
+    }
   })
   if (entries.length === 0) throw new Error('Give at least one API key.')
   return (token) => {
@@ -59,7 +76,34 @@ export function apiKeys(keys: Readonly<Record<string, KeyGrant>>): Authenticate 
 /** A key's digest as the store keeps it: lowercase hex SHA-256 of the plain key. */
 export const keyDigest = (plain: string): string => digest(plain).toString('hex')
 
-const isScope = (name: string): name is Scope => (SCOPES as readonly string[]).includes(name)
+const isScope = (name: string): name is Scope => (ALL_SCOPES as readonly string[]).includes(name)
+
+export function validateNewKeyInput(
+  input: { readonly tenant: string; readonly label: string; readonly scopes: readonly string[] },
+  options: { readonly allowOperator?: boolean } = {},
+): { readonly tenant: string; readonly label: string; readonly scopes: readonly Scope[] } {
+  const tenant = input.tenant
+  if (typeof tenant !== 'string' || !TENANT_ID_PATTERN.test(tenant)) {
+    throw new Error('tenant must be a non-empty identifier without spaces, [ ], or :.')
+  }
+  const label = (typeof input.label === 'string' ? input.label : '').trim()
+  if (label === '' || label.length > KEY_LABEL_MAX) {
+    throw new Error(`label must be 1 to ${KEY_LABEL_MAX} characters.`)
+  }
+  const allowed: readonly string[] = options.allowOperator ? ALL_SCOPES : SCOPES
+  const rawScopes = input.scopes.map((s) => s.trim()).filter((s) => s !== '')
+  if (rawScopes.length === 0) {
+    throw new Error(`scopes must name at least one scope: ${allowed.join(', ')}.`)
+  }
+  for (const name of rawScopes) {
+    if (!allowed.includes(name)) {
+      throw new Error(`Unknown scope ${name}; allowed scopes are ${allowed.join(', ')}.`)
+    }
+  }
+  return { tenant, label, scopes: [...new Set(rawScopes)] as Scope[] }
+}
+
+export const generatePlainApiKey = (): string => KEY_PREFIX + randomBytes(32).toString('base64url')
 
 export interface StoredKeys {
   readonly authenticate: Authenticate
@@ -99,7 +143,9 @@ export function storedKeys(store: Store, options: { readonly flushEveryMs?: numb
     const row = await store.findApiKeyByDigest(keyDigest(token))
     if (row === null || row.revokedAt !== null) return null
     pending.set(row.id, new Date())
-    return { tenantId: row.tenantId, scopes: new Set(row.scopes.filter(isScope)), keyId: row.id }
+    const principal: Principal = { tenantId: row.tenantId, scopes: new Set(row.scopes.filter(isScope)), keyId: row.id }
+    keyLabels.set(principal, row.label)
+    return principal
   }
 
   return {

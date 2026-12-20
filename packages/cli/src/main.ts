@@ -24,6 +24,7 @@ import { expectations } from './commands/expectations.js'
 import { reverse } from './commands/reverse.js'
 import { cancel } from './commands/cancel.js'
 import { amend } from './commands/amend.js'
+import { audit } from './commands/audit.js'
 import { exportJournal } from './commands/export.js'
 import { journalCommand } from './commands/journal.js'
 import { migrate } from './commands/migrate.js'
@@ -80,6 +81,7 @@ export const COMMANDS: readonly Command[] = [
   dumpCommand,
   loadCommand,
   tenants,
+  audit,
   serve,
   configCommand,
 ]

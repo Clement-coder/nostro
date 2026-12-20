@@ -1020,6 +1020,37 @@ PRIMARY KEY (tenant_id, destination)
        SET seq = max(seq, (SELECT coalesce(max(pruned_through), 0) FROM event_prune_state))
      WHERE name = 'events';
   `,
+  // Query indexes for movements (asset, seq) and expectations (due_at), plus append-only api_writes audit table.
+  `
+    CREATE INDEX movements_tenant_asset_seq ON movements (tenant_id, asset, seq);
+    CREATE INDEX expectations_tenant_due_at ON expectations (tenant_id, due_at);
+
+    CREATE TABLE api_writes (
+      seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_id   TEXT NOT NULL,
+      phase        TEXT NOT NULL CHECK (phase IN ('started', 'finished')),
+      tenant_id    TEXT NOT NULL,
+      occurred_at  INTEGER NOT NULL,
+      key_id       TEXT NOT NULL,
+      key_label    TEXT,
+      method       TEXT NOT NULL CHECK (method IN ('POST', 'DELETE')),
+      operation_id TEXT NOT NULL,
+      subject_id   TEXT,
+      body_sha256  TEXT,
+      status_code  INTEGER,
+      problem_code TEXT
+    );
+    CREATE INDEX api_writes_tenant_seq ON api_writes (tenant_id, seq);
+    CREATE INDEX api_writes_tenant_request ON api_writes (tenant_id, request_id);
+    CREATE INDEX api_writes_tenant_key ON api_writes (tenant_id, key_id, seq);
+    CREATE INDEX api_writes_tenant_subject ON api_writes (tenant_id, subject_id, seq);
+    CREATE INDEX api_writes_tenant_operation ON api_writes (tenant_id, operation_id, seq);
+    CREATE TRIGGER api_writes_no_update BEFORE UPDATE ON api_writes
+      BEGIN SELECT RAISE(ABORT, 'api_writes is append-only'); END;
+    CREATE TRIGGER api_writes_no_delete BEFORE DELETE ON api_writes
+      WHEN nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'api_writes is append-only'); END;
+  `,
 ]
 
 export const SCHEMA_LISTS = {
