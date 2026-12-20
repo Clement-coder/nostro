@@ -364,6 +364,10 @@
             "balanced": {
               "type": "boolean"
             },
+            "consolidated": {
+              "description": "True when matched intercompany amounts were removed.",
+              "type": "boolean"
+            },
             "currentEarnings": {
               "items": {
                 "properties": {
@@ -382,6 +386,12 @@
               },
               "type": "array"
             },
+            "eliminations": {
+              "items": {
+                "$ref": "#/components/schemas/ConsolidationElimination"
+              },
+              "type": "array"
+            },
             "sections": {
               "items": {
                 "$ref": "#/components/schemas/BalanceSheetSection"
@@ -392,6 +402,8 @@
           "required": [
             "asOf",
             "balanced",
+            "consolidated",
+            "eliminations",
             "currentEarnings",
             "sections"
           ],
@@ -527,6 +539,34 @@
           },
           "required": [
             "reason"
+          ],
+          "type": "object"
+        },
+        "ConsolidationElimination": {
+          "properties": {
+            "account": {
+              "description": "The account the matched intercompany amount was removed from.",
+              "type": "string"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "removed": {
+              "description": "Decimal string removed from this account's balance.",
+              "type": "string"
+            },
+            "role": {
+              "enum": [
+                "due_from",
+                "due_to"
+              ]
+            }
+          },
+          "required": [
+            "account",
+            "asset",
+            "role",
+            "removed"
           ],
           "type": "object"
         },
@@ -1720,6 +1760,112 @@
             "to",
             "lines",
             "netResult"
+          ],
+          "type": "object"
+        },
+        "IntercompanyPairRow": {
+          "properties": {
+            "agreed": {
+              "description": "False when the pair's two sides disagree; review before trusting the net.",
+              "type": "boolean"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "entityA": {
+              "description": "First entity id, or \"none\" for wallets never assigned.",
+              "type": "string"
+            },
+            "entityB": {
+              "description": "Second entity id, or \"none\".",
+              "type": "string"
+            },
+            "nameA": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "nameB": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "net": {
+              "description": "paidAToB − paidBToA; positive means the second entity owes the first.",
+              "type": "string"
+            },
+            "owedBy": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The entity that owes the net amount, or null when it nets to zero."
+            },
+            "paidAToB": {
+              "description": "Decimal string the first entity paid the second.",
+              "type": "string"
+            },
+            "paidBToA": {
+              "description": "Decimal string the second entity paid the first.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "entityA",
+            "entityB",
+            "nameA",
+            "nameB",
+            "asset",
+            "paidAToB",
+            "paidBToA",
+            "net",
+            "owedBy",
+            "agreed"
+          ],
+          "type": "object"
+        },
+        "IntercompanyReport": {
+          "properties": {
+            "agreed": {
+              "description": "True when every pair agrees.",
+              "type": "boolean"
+            },
+            "asOf": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rows": {
+              "items": {
+                "$ref": "#/components/schemas/IntercompanyPairRow"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "asOf",
+            "agreed",
+            "rows"
           ],
           "type": "object"
         },
@@ -3208,6 +3354,16 @@
             "balanced": {
               "type": "boolean"
             },
+            "consolidated": {
+              "description": "True when matched intercompany amounts were removed.",
+              "type": "boolean"
+            },
+            "eliminations": {
+              "items": {
+                "$ref": "#/components/schemas/ConsolidationElimination"
+              },
+              "type": "array"
+            },
             "lines": {
               "items": {
                 "$ref": "#/components/schemas/TrialBalanceLine"
@@ -3217,6 +3373,8 @@
           },
           "required": [
             "balanced",
+            "consolidated",
+            "eliminations",
             "assetTotals",
             "lines"
           ],
@@ -6616,6 +6774,19 @@
                 "minLength": 1,
                 "type": "string"
               }
+            },
+            {
+              "description": "Eliminate matched due-to/due-from amounts between entities of the tenant; cannot be combined with entityId.",
+              "in": "query",
+              "name": "consolidated",
+              "required": false,
+              "schema": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "type": "string"
+              }
             }
           ],
           "responses": {
@@ -6779,6 +6950,84 @@
           "summary": "Income statement for a period"
         }
       },
+      "/v1/reports/intercompany": {
+        "get": {
+          "description": "One row per pair of entities and asset: what the first paid the second, what came back, the net, and who owes it. Entity \"none\" holds wallets that were never assigned an entity. `agreed` is false when a transfer is posted on only one side (typically because the other period was closed) or the two sides state different amounts; treat the net as needing review. Amounts are exact decimal strings.",
+          "operationId": "intercompanyReport",
+          "parameters": [
+            {
+              "description": "Only legs effective before this instant count; omit for everything posted.",
+              "in": "query",
+              "name": "asOf",
+              "required": false,
+              "schema": {
+                "format": "date-time",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/IntercompanyReport"
+                  }
+                }
+              },
+              "description": "OK"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "Balances between entities of the tenant, pair by pair"
+        }
+      },
       "/v1/reports/ledger": {
         "get": {
           "description": "Lists every line posted to an account for a given asset, with a running balance after each line.",
@@ -6919,6 +7168,19 @@
               "schema": {
                 "maxLength": 100,
                 "minLength": 1,
+                "type": "string"
+              }
+            },
+            {
+              "description": "Eliminate matched due-to/due-from amounts between entities of the tenant; cannot be combined with entityId.",
+              "in": "query",
+              "name": "consolidated",
+              "required": false,
+              "schema": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
                 "type": "string"
               }
             }
