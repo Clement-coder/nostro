@@ -47,6 +47,7 @@ import { eventCursorKey } from './events.js'
 import type {
   ExportBatch,
   JournalPeriod,
+  MovementSourceRecord,
   RefundLink,
   Store,
   StoreReader,
@@ -66,6 +67,7 @@ export const DUMP_RECORD_TYPES = [
   'expectation',
   'movement',
   'allocation',
+  'movement_source_record',
   'exception',
   'decision',
   'internal_transfer_link',
@@ -94,6 +96,7 @@ export type DumpRecord =
   | { readonly kind: 'expectation'; readonly data: Expectation }
   | { readonly kind: 'movement'; readonly data: Movement }
   | { readonly kind: 'allocation'; readonly data: Allocation }
+  | { readonly kind: 'movement_source_record'; readonly data: Omit<MovementSourceRecord, 'tenantId'> & { readonly tenantId?: string } }
   | { readonly kind: 'exception'; readonly data: ExceptionRecord }
   | { readonly kind: 'decision'; readonly data: DecisionRecord }
   | { readonly kind: 'internal_transfer_link'; readonly data: InternalTransferLink }
@@ -178,6 +181,16 @@ function serializeRecord(record: DumpRecord): unknown {
       return movementJson(record.data)
     case 'allocation':
       return allocationJson(record.data)
+    case 'movement_source_record':
+      return {
+        movementId: record.data.movementId,
+        network: record.data.network,
+        kind: record.data.kind,
+        id: record.data.id,
+        digest: record.data.digest,
+        json: record.data.json,
+        firstSeenAt: record.data.firstSeenAt.toISOString(),
+      }
     case 'exception':
       return exceptionJson(record.data)
     case 'decision':
@@ -329,6 +342,20 @@ function deserializeRecord(kind: DumpRecordType, raw: any, tenantId: string): Du
       return { kind, data: movementFromJson(raw, tenantId) }
     case 'allocation':
       return { kind, data: allocationFromJson(raw, tenantId) }
+    case 'movement_source_record':
+      return {
+        kind,
+        data: {
+          tenantId,
+          movementId: raw.movementId,
+          network: raw.network,
+          kind: raw.kind,
+          id: raw.id,
+          digest: raw.digest,
+          json: raw.json,
+          firstSeenAt: new Date(raw.firstSeenAt),
+        },
+      }
     case 'exception':
       return { kind, data: exceptionFromJson(raw, tenantId) }
     case 'decision':
@@ -508,6 +535,12 @@ export async function* dumpTenant(options: DumpTenantOptions): AsyncIterable<str
       for (const data of page) yield emitRecord({ kind: 'movement', data })
       const allocs = await store.listAllocations({ tenantId, movementIds: page.map((m) => m.id) })
       for (const data of allocs) yield emitRecord({ kind: 'allocation', data })
+      // Retained Horizon source records, with the movement each one is linked to (issue #176).
+      for (const m of page) {
+        for (const r of await store.listMovementSourceRecords(tenantId, m.id)) {
+          yield emitRecord({ kind: 'movement_source_record', data: { ...r, movementId: m.id } })
+        }
+      }
     }
     if (page.length < pageSize) break
     afterSeq = page[page.length - 1]!.seq

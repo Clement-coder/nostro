@@ -5,7 +5,7 @@
  * own cursor. Run both sources for every watched account, or the balance
  * invariant will be short by every fee the account paid.
  */
-import type { MovementSource, PullRequest, PullResult, SourceGap } from '../../ingest/index.js'
+import type { MovementSource, PullRequest, PullResult, SourceGap, PulledSourceRecord } from '../../ingest/index.js'
 import type { HorizonClient, Page } from './client.js'
 import { HorizonError } from './client.js'
 import type { NormalizeContext } from './normalize.js'
@@ -140,6 +140,16 @@ export interface HorizonFeesPullResult extends PullResult {
   readonly sourceRecords?: { readonly transactions: readonly HorizonTransaction[] }
 }
 
+function withoutLinks(value: unknown): import('../../model/index.js').Json {
+  if (Array.isArray(value)) return value.map(withoutLinks)
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, import('../../model/index.js').Json> = {}
+    for (const [key, child] of Object.entries(value)) if (key !== '_links') out[key] = withoutLinks(child)
+    return out
+  }
+  return value as import('../../model/index.js').Json
+}
+
 export class HorizonEffectsSource implements MovementSource {
   readonly name = 'horizon'
   readonly network: string
@@ -200,8 +210,16 @@ export class HorizonEffectsSource implements MovementSource {
     }
 
     const ctx: NormalizeContext = { tenantId, network: this.network, source: this.name, account }
+    const movements = normalizeEffects(records, operations, ctx)
+    const sourceRecords: PulledSourceRecord[] = includeSourceRecords ? [
+      ...records.map((record) => ({ kind: 'effect' as const, id: record.id, json: withoutLinks(record),
+        movementExternalIds: movements.filter((m) => m.externalId === record.id || m.externalId.startsWith(`${record.id}:`)).map((m) => m.externalId) })),
+      ...[...operations.values()].map((record) => ({ kind: 'operation' as const, id: record.id, json: withoutLinks(record),
+        movementExternalIds: movements.filter((m) => m.operationId === record.id).map((m) => m.externalId) })),
+    ] : []
     return {
-      movements: normalizeEffects(records, operations, ctx),
+      movements,
+      ...(includeSourceRecords ? { movementSourceRecords: sourceRecords } : {}),
       ...(includeSourceRecords ? { sourceRecords: { effects: records, operations: [...operations.values()] } } : {}),
       cursor: records[records.length - 1]!.paging_token,
       caughtUp,
@@ -324,8 +342,14 @@ export class HorizonFeesSource implements MovementSource {
     const gap =
       first === undefined ? null : await retentionGap(this.client, cursor, first.ledger, null, false)
     const ctx: NormalizeContext = { tenantId, network: this.network, source: this.name, account }
+    const movements = page.records.flatMap((tx) => normalizeFee(tx, ctx) ?? [])
+    const sourceRecords: PulledSourceRecord[] = includeSourceRecords ? page.records.map((record) => ({
+      kind: 'transaction', id: record.hash, json: withoutLinks(record),
+      movementExternalIds: movements.filter((m) => m.txHash === record.hash).map((m) => m.externalId),
+    })) : []
     return {
-      movements: page.records.flatMap((tx) => normalizeFee(tx, ctx) ?? []),
+      movements,
+      ...(includeSourceRecords ? { movementSourceRecords: sourceRecords } : {}),
       ...(includeSourceRecords ? { sourceRecords: { transactions: page.records } } : {}),
       cursor: page.lastCursor ?? from,
       caughtUp: page.records.length < limit,

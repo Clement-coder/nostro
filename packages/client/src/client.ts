@@ -65,6 +65,7 @@ import type {
   MoveAccountBody,
   MoveAccountResult,
   MovementDetail,
+  SourceRecordJson,
   OpenApiDocument,
   PagingParams,
   PeriodCheckReport,
@@ -122,6 +123,7 @@ export interface NostroClient {
   listMovements(params?: ListMovementsParams): PageIterable<MovementJson>
   /** `{ movement, allocations, exceptions, journal, refunds, decision }`. */
   getMovement(id: string): Promise<MovementDetail>
+  getMovementSourceRecords(id: string): Promise<readonly SourceRecordJson[]>
   explainMovement(id: string): Promise<JsonObject>
   replayDecisions(params?: ReplayDecisionsParams): Promise<JsonObject>
   listSchedules(params?: ListSchedulesParams): PageIterable<ScheduleJson>
@@ -343,6 +345,10 @@ class Client implements NostroClient {
 
   getMovement(id: string): Promise<MovementDetail> {
     return this.request({ method: 'GET', path: `/v1/movements/${encodeURIComponent(id)}` })
+  }
+
+  getMovementSourceRecords(id: string): Promise<readonly SourceRecordJson[]> {
+    return this.request({ method: 'GET', path: `/v1/movements/${encodeURIComponent(id)}/source-records` })
   }
 
   explainMovement(id: string): Promise<JsonObject> {

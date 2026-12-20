@@ -1228,6 +1228,62 @@
       "usage": "[options]"
     },
     {
+      "name": "reingest",
+      "options": {
+        "account": {
+          "multiple": true,
+          "type": "string"
+        },
+        "api": {
+          "type": "string"
+        },
+        "apply": {
+          "type": "boolean"
+        },
+        "burst": {
+          "type": "string"
+        },
+        "config": {
+          "type": "string"
+        },
+        "db": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "help": {
+          "short": "h",
+          "type": "boolean"
+        },
+        "horizon": {
+          "type": "string"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "network": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "rate-limit": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "summary": "Compare Horizon movements with stored records, or backfill differences in a ledger range",
+      "supportsJson": true,
+      "supportsJsonl": false,
+      "usage": "--account <G...> --from <ledger> --to <ledger> [--apply] [options]"
+    },
+    {
       "name": "replay",
       "options": {
         "api": {
@@ -1570,6 +1626,9 @@
         "interval": {
           "type": "string"
         },
+        "keep-source-records": {
+          "type": "boolean"
+        },
         "keys-file": {
           "type": "string"
         },
@@ -1632,6 +1691,9 @@
         "profile": {
           "type": "string"
         },
+        "source": {
+          "type": "boolean"
+        },
         "tenant": {
           "type": "string"
         }
@@ -1668,6 +1730,9 @@
           "type": "string"
         },
         "json": {
+          "type": "boolean"
+        },
+        "keep-source-records": {
           "type": "boolean"
         },
         "network": {

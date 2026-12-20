@@ -21,6 +21,7 @@ export interface SyncAllOptions {
   readonly once?: boolean
   /** Abort between rounds; the current round finishes first. */
   readonly signal?: AbortSignal
+  readonly sourceRecords?: boolean
   /** After each round, with the streams that round read. */
   readonly onRound?: (source: MovementSource, streams: readonly StreamProgress[]) => Promise<void>
 }

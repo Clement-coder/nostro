@@ -164,6 +164,18 @@ export interface MovementConflict {
   readonly incoming: NewMovement
 }
 
+export interface SourceRecord {
+  readonly tenantId: string
+  readonly network: string
+  readonly kind: 'effect' | 'operation' | 'transaction'
+  readonly id: string
+  readonly digest: string
+  readonly json: import('../model/index.js').Json
+  readonly firstSeenAt: Date
+}
+
+export interface MovementSourceRecord extends SourceRecord { readonly movementId: string }
+
 export interface InsertMovementsResult {
   /** Newly recorded movements, in ingest order. */
   readonly inserted: readonly Movement[]
@@ -333,6 +345,7 @@ export interface SyncStateRow {
 
 /** Read access. Every lookup is scoped by tenant; ids from another tenant read as absent. */
 export interface StoreReader extends JournalReader {
+  listMovementSourceRecords(tenantId: string, movementId: string): Promise<SourceRecord[]>
   /** Read the private rematch position and latest invoice event in one round trip. */
   rematchWindow(key: CursorKey): Promise<{ position: number | null; latest: number; pruned: number }>
   getEntity(tenantId: string, id: string): Promise<Entity | null>
@@ -409,6 +422,7 @@ export interface StoreReader extends JournalReader {
  * default isolation level.
  */
 export interface StoreTx extends StoreReader, JournalTx {
+  insertMovementSourceRecords(records: readonly MovementSourceRecord[]): Promise<void>
   /** Lock the invoice before checking its state for a write. */
   getExpectation(tenantId: string, id: string, lock?: boolean): Promise<Expectation | null>
   /** Lock the movement and invoice, mark the live allocation reversed and recompute invoice status. */
@@ -686,6 +700,7 @@ export type ConstraintName =
   | 'journal_period_has_blockers'
   | 'journal_cash_without_movement'
   | 'api_key_digest_unique'
+  | 'source_record_movement'
 
 export class StoreError extends Error {
   constructor(

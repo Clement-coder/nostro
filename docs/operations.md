@@ -1,5 +1,17 @@
 # Operations guide
 
+## Retaining Horizon source records
+
+By default, sync stores normalized movements only. To retain the raw Horizon records used to create
+each movement, pass `--keep-source-records` to `nostro sync` or `nostro serve`; library users can set
+`sourceRecords: true` in `SyncOptions`. `nostro show <movement-id> --source` and
+`GET /v1/movements/{id}/source-records` read the retained evidence. The API uses the `read` scope.
+
+The median effect and its operation in the project fixtures use about 3.2 KB, or roughly 320 MB per
+100,000 movements. Fees also retain their transaction records. The database controls compression.
+This option only saves records encountered by future syncs; it does not backfill old movements, and
+the records are not automatically pruned.
+
 ## Import history older than Horizon
 
 First sync the account on the target network so the database contains its first Horizon movement.

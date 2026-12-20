@@ -45,7 +45,7 @@ export const show: Command = {
   help: `Takes a movement id, an exception id, an expectation id, or an expectation reference (its invoice
 number, say), and prints the record with everything linked to it.
 
-A movement shows its allocations, exceptions, journal entries and decision. An exception shows its
+A movement shows its allocations, exceptions, journal entries and decision. Use --source with a movement id to print its retained Horizon inputs. An exception shows its
 movement and expectation. An expectation shows the allocations that paid it and its exceptions.
 An id that matches more than one kind is refused, not guessed at.
 
@@ -53,20 +53,22 @@ An id that matches more than one kind is refused, not guessed at.
 
 Options:
 ${COMMON_HELP}`,
-  options: { ...COMMON },
+  options: { ...COMMON, source: { type: 'boolean' } },
   async run(args, io) {
     const [given] = positionals(args, 1)
     if (given === undefined) throw new UsageError('Give a movement id, exception id, expectation id or reference.')
     const tenantId = tenant(args, io)
     const asJson = flag(args, 'json')
+    const withSource = flag(args, 'source')
 
     return withStore(args, io, async (store) => {
       const found = await locate(store, tenantId, given)
 
       if (found.kind === 'movement') {
         const detail = await movementDetail({ store, tenantId, movement: found.movement })
+        const sourceRecords = withSource ? await store.listMovementSourceRecords(tenantId, found.movement.id) : undefined
         if (asJson) {
-          await write(io.stdout, json(detail))
+          await write(io.stdout, json(sourceRecords === undefined ? detail : { ...detail, sourceRecords }))
           return 0
         }
         const m = found.movement
@@ -80,6 +82,7 @@ ${COMMON_HELP}`,
             section('Allocations', detail.allocations.map((a) => allocationLine({ expectationId: a.expectationId, strategy: a.strategy, score: a.score, amountText: `${a.amount} ${assetLabel(a.asset)}` }))),
             section('Exceptions', detail.exceptions.map((x) => `${x.code} ${x.status}: ${clean(x.detail)}`)),
             section('Journal', detail.journal.map((j) => journalLine(j))),
+            sourceRecords === undefined ? '' : section('Source records', sourceRecords.map((r) => `${r.kind} ${r.id} sha256:${r.digest}\n${JSON.stringify(r.json, null, 2)}`)),
             detail.decision === null ? '' : 'Decision: recorded (see --json for the snapshot)',
           ]),
         )

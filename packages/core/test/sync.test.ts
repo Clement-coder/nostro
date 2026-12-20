@@ -76,6 +76,24 @@ describe('sync', () => {
     }
   })
 
+  it('keeps evidence only when opted in and commits it with the movement', async () => {
+    const record = { kind: 'effect' as const, id: 'source-1', json: { id: 'source-1', type: 'account_credited' }, movementExternalIds: ['1'] }
+    const source: MovementSource = {
+      name: 'fake', network: 'testnet',
+      async pull(req) {
+        return { movements: [movement(req.account, '1', '1')], cursor: '1', caughtUp: true,
+          ...(req.includeSourceRecords ? { movementSourceRecords: [record] } : {}) }
+      },
+    }
+    const off = new MemoryStore()
+    await sync({ store: off, source, tenantId: T, accounts: [A] })
+    expect(await off.listMovementSourceRecords(T, (await off.listMovements({ tenantId: T }))[0]!.id)).toEqual([])
+    const on = new MemoryStore()
+    await sync({ store: on, source, tenantId: T, accounts: [A], sourceRecords: true })
+    const savedMovement = (await on.listMovements({ tenantId: T }))[0]!
+    expect(await on.listMovementSourceRecords(T, savedMovement.id)).toMatchObject([{ kind: 'effect', id: 'source-1', json: record.json }])
+  })
+
   it('produces the same records across page sizes and bounded restarts', async () => {
     const rows = feed('1', '2', '3', '4', '5', '6', '7', '8')
     const expected = rows.map((r) => r.token)

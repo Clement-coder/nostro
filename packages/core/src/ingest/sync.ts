@@ -14,6 +14,7 @@
 import type { CursorKey, Json, Movement, NewMovement } from '../model/index.js'
 import type { MovementConflict, Store } from '../store/index.js'
 import type { MovementSource } from './source.js'
+import { sourceRecordDigest } from './source-records.js'
 
 export interface SyncOptions {
   readonly store: Store
@@ -26,6 +27,8 @@ export interface SyncOptions {
   readonly maxBatches?: number
   /** Abort the sync between pulls; the current batch finishes first. */
   readonly signal?: AbortSignal
+  /** Persist raw Horizon inputs with the movements they produced. Off by default. */
+  readonly sourceRecords?: boolean
 }
 
 export interface AccountSyncReport {
@@ -80,7 +83,7 @@ export async function sync(options: SyncOptions): Promise<SyncReport> {
 }
 
 async function syncAccount(
-  { store, source, tenantId, signal }: SyncOptions,
+  { store, source, tenantId, signal, sourceRecords: keepSourceRecords }: SyncOptions,
   account: string,
   batchSize: number,
   maxBatches: number,
@@ -100,13 +103,25 @@ async function syncAccount(
     while (batches < maxBatches && !caughtUp) {
       if (signal?.aborted === true) break
       const from = cursor
-      const pulled = await source.pull({ tenantId, account, cursor: from, limit: batchSize })
+      const pulled = await source.pull({ tenantId, account, cursor: from, limit: batchSize, ...(keepSourceRecords === true ? { includeSourceRecords: true } : {}) })
       for (const m of pulled.movements) assertBelongs(m, key)
       batches += 1
 
       const result = await store.transaction(async (tx) => {
         if ((await tx.getCursor(key)) !== from) throw new CursorContendedError(key)
         const written = await tx.insertMovements(pulled.movements)
+        if (keepSourceRecords === true && pulled.movementSourceRecords !== undefined) {
+          const movements = [...written.inserted, ...written.duplicates, ...written.conflicts.map((c) => c.existing)]
+          const ids = new Map(movements.map((movement) => [movement.externalId, movement.id]))
+          const linked = pulled.movementSourceRecords.flatMap((record) => record.movementExternalIds.flatMap((externalId) => {
+            const movementId = ids.get(externalId)
+            if (movementId === undefined) return []
+            const row = { tenantId, network: source.network, kind: record.kind, id: record.id,
+              digest: sourceRecordDigest(record.json), json: record.json, firstSeenAt: new Date(), movementId }
+            return [row]
+          }))
+          if (linked.length > 0) await tx.insertMovementSourceRecords(linked)
+        }
         for (const conflict of written.conflicts) {
           await tx.openException({
             tenantId,

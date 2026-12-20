@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import mysql from 'mysql2/promise'
 import type { Pool, PoolConnection } from 'mysql2/promise'
 import type { ResultSetHeader, RowDataPacket } from 'mysql2'
-import { EventHistoryPrunedError } from '@nostro-labs/nostro'
+import { EventHistoryPrunedError, sourceRecordKey } from '@nostro-labs/nostro'
 import type {
   ExportBatch,
   NewExportBatch,
@@ -43,6 +43,7 @@ import type {
   JournalPeriod,
   JournalPeriodAction,
   JournalQuery,
+  Json,
   Memo,
   MigratableStore,
   Movement,
@@ -76,6 +77,8 @@ import type {
   StoreTx,
   MovementValuation,
   NewMovementValuation,
+  SourceRecord,
+  MovementSourceRecord,
   ValuationQuery,
   RemoveTenantInput,
   TenantAdminStore,
@@ -320,6 +323,14 @@ class MysqlReader implements StoreReader {
       [tenantId, id],
     )
     return row === undefined ? null : toMovement(row)
+  }
+
+  async listMovementSourceRecords(tenantId: string, movementId: string): Promise<SourceRecord[]> {
+    const rows=await this.run<{tenant_id:string;network:string;kind:SourceRecord['kind'];horizon_id:string;digest:string;json:Json|string;first_seen_at:Date}>(
+      `SELECT sr.* FROM ${this.s}.source_records sr JOIN ${this.s}.movement_source_records msr ON msr.source_record_id=sr.id
+       WHERE msr.tenant_id=? AND msr.movement_id=? ORDER BY sr.id`,[tenantId,movementId])
+    return rows.map(r=>({tenantId:r.tenant_id,network:r.network,kind:r.kind,id:r.horizon_id,digest:r.digest,
+      json:typeof r.json==='string'?JSON.parse(r.json) as Json:r.json,firstSeenAt:new Date(r.first_seen_at)}))
   }
 
   async listMovements(q: MovementQuery): Promise<Movement[]> {
@@ -1423,6 +1434,19 @@ class MysqlTx extends MysqlReader implements StoreTx {
       ],
     )
     return record
+  }
+
+  async insertMovementSourceRecords(records: readonly MovementSourceRecord[]): Promise<void> {
+    for(const r of records){
+      const movement=await this.getMovement(r.tenantId,r.movementId)
+      if(movement===null||movement.network!==r.network) throw new Error('source record movement is missing or outside its tenant/network')
+      await this.exec(`INSERT INTO ${this.s}.source_records(tenant_id,network,kind,horizon_id,digest,record_key,json,first_seen_at)
+        VALUES(?,?,?,?,?,?,CAST(? AS JSON),?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)`,
+      [r.tenantId,r.network,r.kind,r.id,r.digest,sourceRecordKey(r.tenantId,r.network,r.kind,r.id,r.digest),JSON.stringify(r.json),r.firstSeenAt])
+      const [row]=await this.run<{id:string}>(`SELECT id FROM ${this.s}.source_records WHERE record_key=?`,
+        [sourceRecordKey(r.tenantId,r.network,r.kind,r.id,r.digest)])
+      await this.exec(`INSERT IGNORE INTO ${this.s}.movement_source_records(tenant_id,movement_id,source_record_id) VALUES(?,?,?)`,[r.tenantId,r.movementId,row!.id])
+    }
   }
 
   async insertMovements(batch: readonly NewMovement[]): Promise<InsertMovementsResult> {
@@ -2540,6 +2564,9 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
             await exec(`INSERT INTO ${this.s}.internal_transfer_links (id, tenant_id, network, tx_hash, movement_a, movement_b, same_entity, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [
               rec.data.id, tenantId, rec.data.network, rec.data.txHash, rec.data.movementIds[0], rec.data.movementIds[1], rec.data.sameEntity ? 1 : 0, rec.data.createdAt,
             ])
+            break
+          case 'movement_source_record':
+            await tx.insertMovementSourceRecords([{ ...rec.data, tenantId }])
             break
           case 'refund_link':
             await exec(`INSERT INTO ${this.s}.refund_links (id, tenant_id, credit_movement_id, refund_movement_id, asset, decimals, amount, residual_amount, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
