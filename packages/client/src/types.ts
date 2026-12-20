@@ -370,6 +370,15 @@ export interface MovementDetail {
   readonly decision: JsonValue | null
 }
 
+export interface SourceRecordJson {
+  readonly network: string
+  readonly kind: 'effect' | 'operation' | 'transaction'
+  readonly id: string
+  readonly digest: string
+  readonly json: JsonValue
+  readonly firstSeenAt: string
+}
+
 export interface ExceptionDetail {
   readonly exception: ExceptionJson
   readonly movement: MovementJson | null

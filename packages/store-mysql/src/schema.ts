@@ -774,6 +774,20 @@ export const MIGRATIONS: readonly ((s: string) => readonly string[])[] = [
   (s) => [
     `ALTER TABLE ${s}.journal_period_actions ADD COLUMN accepted_open TEXT NULL, ADD COLUMN blocker_counts LONGTEXT NULL`,
   ],
+  (s) => [
+    `CREATE TABLE ${s}.source_records (
+      id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, tenant_id ${T} NOT NULL, network ${T} NOT NULL,
+      kind ${T} NOT NULL CHECK (kind IN ('effect','operation','transaction')), horizon_id ${T} NOT NULL,
+      digest CHAR(64) NOT NULL, record_key CHAR(64) NOT NULL, json JSON NOT NULL, first_seen_at ${TIME} NOT NULL,
+      UNIQUE KEY source_records_identity (record_key)
+    )${ENGINE}`,
+    `CREATE TABLE ${s}.movement_source_records (
+      tenant_id ${T} NOT NULL, movement_id ${T} NOT NULL, source_record_id BIGINT NOT NULL,
+      PRIMARY KEY (movement_id,source_record_id), KEY movement_source_records_tenant (tenant_id,movement_id),
+      CONSTRAINT movement_source_records_movement_fk FOREIGN KEY (movement_id) REFERENCES ${s}.movements(id),
+      CONSTRAINT movement_source_records_record_fk FOREIGN KEY (source_record_id) REFERENCES ${s}.source_records(id)
+    )${ENGINE}`,
+  ],
 ]
 
 export const SCHEMA_LISTS = {

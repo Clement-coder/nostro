@@ -606,7 +606,7 @@ if (pool === undefined) {
         await pool.query(
           `DROP FUNCTION ${s}.journal_entry_balanced, ${s}.journal_line_balanced, ${s}.journal_check_entry, ${s}.journal_append_only, ${s}.events_append_only, ${s}.journal_period_actions_append_only`,
         )
-        await pool.query(`DROP TABLE IF EXISTS ${s}.api_writes; DROP INDEX IF EXISTS ${s}.movements_tenant_asset_seq, ${s}.expectations_tenant_due_at`)
+        await pool.query(`DROP TABLE IF EXISTS ${s}.api_writes, ${s}.movement_source_records, ${s}.source_records; DROP INDEX IF EXISTS ${s}.movements_tenant_asset_seq, ${s}.expectations_tenant_due_at`)
         await pool.query(`DELETE FROM ${s}.migrations WHERE version > 1`)
         await store.migrate()
         expect((await store.getMovement('t', movement.id))!.amount.toString()).toBe('10.0000000')
@@ -819,6 +819,8 @@ if (pool === undefined) {
           entities: 'entity',
           account_entities: 'account_entity',
           internal_transfer_links: 'internal_transfer_link',
+          source_records: 'movement_source_record',
+          movement_source_records: 'movement_source_record',
           api_keys: 'omitted',
           watched_accounts: 'watched_account',
           sync_state: 'sync_state',
@@ -846,7 +848,7 @@ if (pool === undefined) {
           }),
         )
         await pool.query(`DROP TABLE ${s}.refund_links, ${s}.movement_valuations, ${s}.event_prune_state, ${s}.exports, ${s}.accrual_modes, ${s}.expectation_reference_index`)
-        await pool.query(`DROP TABLE IF EXISTS ${s}.api_writes; DROP INDEX IF EXISTS ${s}.movements_tenant_asset_seq, ${s}.expectations_tenant_due_at`)
+        await pool.query(`DROP TABLE IF EXISTS ${s}.api_writes, ${s}.movement_source_records, ${s}.source_records; DROP INDEX IF EXISTS ${s}.movements_tenant_asset_seq, ${s}.expectations_tenant_due_at`)
         await pool.query(`DELETE FROM ${s}.migrations WHERE version >= 5`)
         await store.migrate()
         const ids = async (key: string) =>

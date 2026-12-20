@@ -57,6 +57,7 @@ export interface SyncUntilCaughtUpOptions {
   readonly once?: boolean
   /** Abort between rounds; the current round finishes first. */
   readonly signal?: AbortSignal
+  readonly sourceRecords?: boolean
   /** After each round, with the streams that round read. */
   readonly onRound?: (source: MovementSource, streams: readonly StreamProgress[]) => Promise<void>
 }
@@ -98,6 +99,7 @@ export async function syncUntilCaughtUp(options: SyncUntilCaughtUpOptions): Prom
         tenantId,
         accounts: remaining.map((r) => r.account),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
+        ...(options.sourceRecords === undefined ? {} : { sourceRecords: options.sourceRecords }),
       })
       report.accounts.forEach((r, i) => addStream(remaining[i]!, r))
       await options.onRound?.(source, remaining)

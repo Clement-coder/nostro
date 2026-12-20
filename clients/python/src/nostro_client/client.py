@@ -324,6 +324,10 @@ class Client:
         """GET /v1/movements/{id} -- a movement with its allocations and more."""
         return self._request("GET", f"/v1/movements/{urllib.parse.quote(id, safe='')}")
 
+    def get_movement_source_records(self, id: str) -> list[dict[str, Any]]:
+        """GET /v1/movements/{id}/source-records -- the retained Horizon records behind a movement."""
+        return self._request("GET", f"/v1/movements/{urllib.parse.quote(id, safe='')}/source-records")
+
     def explain_movement(self, id: str) -> dict[str, Any]:
         """GET /v1/movements/{id}/explain -- recorded vs current decision."""
         return self._request("GET", f"/v1/movements/{urllib.parse.quote(id, safe='')}/explain")

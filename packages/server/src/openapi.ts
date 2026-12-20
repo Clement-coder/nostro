@@ -222,6 +222,14 @@ export function buildOpenApi() {
           responses: { '200': ok('MovementDetail'), '404': problem('No such movement in this tenant (`not_found`).'), ...errors },
         },
       },
+      '/v1/movements/{id}/source-records': {
+        get: {
+          operationId: 'getMovementSourceRecords',
+          summary: 'Raw Horizon records retained for one movement',
+          parameters: [idParam('movement')],
+          responses: { '200': ok('SourceRecords'), '404': problem('No such movement in this tenant (`not_found`).'), ...errors },
+        },
+      },
       '/v1/movements/{id}/explain': {
         get: {
           operationId: 'explainMovement',

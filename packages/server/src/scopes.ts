@@ -21,6 +21,7 @@ export const ROUTE_SCOPES: Readonly<Record<string, Scope>> = {
   'GET /v1/movements': 'read',
   'GET /v1/movements.csv': 'read',
   'GET /v1/movements/:id': 'read',
+  'GET /v1/movements/:id/source-records': 'read',
   'GET /v1/movements/:id/explain': 'read',
   'GET /v1/decisions/replay': 'read',
   'GET /v1/schedules': 'expectations',
