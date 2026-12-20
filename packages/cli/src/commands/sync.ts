@@ -21,7 +21,7 @@ ${RATE_LIMIT_HELP}
   --once              Read at most one round of pages per account, then stop
   --keep-source-records Store raw Horizon inputs with movements (about 320 MB per 100,000 movements)
 ${COMMON_HELP}`,
-  options: { ...COMMON, ...NETWORK, ...RPC, ...RATE_LIMIT, once: { type: 'boolean' } },
+  options: { ...COMMON, ...NETWORK, ...RPC, ...RATE_LIMIT, once: { type: 'boolean' }, 'keep-source-records': { type: 'boolean' } },
   async run(args, io) {
     positionals(args, 0)
     const tenantId = tenant(args, io)

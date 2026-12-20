@@ -1056,6 +1056,24 @@ PRIMARY KEY (tenant_id, destination)
     ALTER TABLE journal_period_actions ADD COLUMN accepted_open TEXT;
     ALTER TABLE journal_period_actions ADD COLUMN blocker_counts TEXT;
   `,
+  `
+    CREATE TABLE source_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id TEXT NOT NULL, network TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('effect','operation','transaction')),
+      horizon_id TEXT NOT NULL, digest TEXT NOT NULL, json TEXT NOT NULL CHECK (json_valid(json)),
+      first_seen_at INTEGER NOT NULL,
+      UNIQUE (tenant_id, network, kind, horizon_id, digest)
+    );
+    CREATE TABLE movement_source_records (
+      tenant_id TEXT NOT NULL,
+      movement_id TEXT NOT NULL REFERENCES movements(id),
+      source_record_id INTEGER NOT NULL REFERENCES source_records(id),
+      PRIMARY KEY (movement_id, source_record_id)
+    );
+    CREATE INDEX movement_source_records_record ON movement_source_records(source_record_id);
+    CREATE INDEX movement_source_records_tenant ON movement_source_records(tenant_id, movement_id);
+  `,
 ]
 
 export const SCHEMA_LISTS = {

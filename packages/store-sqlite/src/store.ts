@@ -1478,7 +1478,7 @@ class SqliteTx extends SqliteReader implements StoreTx {
       [r.tenantId,r.network,r.kind,r.id,r.digest,JSON.stringify(r.json),r.firstSeenAt.getTime()])
       const row = this.one(`SELECT id FROM source_records WHERE tenant_id=? AND network=? AND kind=? AND horizon_id=? AND digest=?`,
         [r.tenantId,r.network,r.kind,r.id,r.digest])!
-      this.exec(`INSERT INTO movement_source_records (movement_id,source_record_id) VALUES (?,?) ON CONFLICT DO NOTHING`, [r.movementId,row.id as number | bigint])
+      this.exec(`INSERT INTO movement_source_records (tenant_id,movement_id,source_record_id) VALUES (?,?,?) ON CONFLICT DO NOTHING`, [r.tenantId,r.movementId,row.id as number | bigint])
     }
   }
 
@@ -2340,6 +2340,9 @@ export class SqliteStore extends SqliteReader implements MigratableStore, Loadab
             db.prepare('INSERT INTO internal_transfer_links (id, tenant_id, network, tx_hash, movement_a, movement_b, same_entity, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
               rec.data.id, tenantId, rec.data.network, rec.data.txHash, rec.data.movementIds[0], rec.data.movementIds[1], rec.data.sameEntity ? 1 : 0, rec.data.createdAt.getTime(),
             )
+            break
+          case 'movement_source_record':
+            await tx.insertMovementSourceRecords([{ ...rec.data, tenantId }])
             break
           case 'refund_link':
             db.prepare('INSERT INTO refund_links (id, tenant_id, credit_movement_id, refund_movement_id, asset, decimals, amount, residual_amount, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(

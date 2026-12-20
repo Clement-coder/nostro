@@ -2703,6 +2703,9 @@ export class PostgresStore extends PgReader implements MigratableStore, Loadable
               rec.data.id, tenantId, rec.data.network, rec.data.txHash, rec.data.movementIds[0], rec.data.movementIds[1], rec.data.sameEntity, rec.data.createdAt,
             ])
             break
+          case 'movement_source_record':
+            await tx.insertMovementSourceRecords([{ ...rec.data, tenantId }])
+            break
           case 'refund_link':
             await exec(`INSERT INTO ${this.s}.refund_links (id, tenant_id, credit_movement_id, refund_movement_id, asset, decimals, amount, residual_amount, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [
               rec.data.id, tenantId, rec.data.creditMovementId, rec.data.refundMovementId, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), rec.data.residualAmount.raw.toString(), rec.data.createdAt,

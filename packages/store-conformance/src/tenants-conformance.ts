@@ -33,6 +33,12 @@ async function seedTenant(store: TenantAdminStore, tenantId: string, account: st
     ]),
   )
   const movement = inserted[0]!
+  await store.transaction((tx) =>
+    tx.insertMovementSourceRecords([{
+      tenantId, movementId: movement.id, network: 'testnet', kind: 'effect', id: `${tenantId}-effect`, digest: 'e'.repeat(64),
+      json: { id: `${tenantId}-effect` }, firstSeenAt: new Date('2026-10-01T00:00:00Z'),
+    }]),
+  )
   const expectation = await store.transaction((tx) =>
     tx.insertExpectation({
       tenantId,
@@ -217,10 +223,13 @@ export function describeTenantAdminConformance(
       expect(removed.counts.exceptions).toBe(1)
       expect(removed.counts.events).toBeGreaterThan(0)
       expect(removed.counts.api_keys).toBe(1)
+      expect(removed.counts.movement_source_records).toBe(1)
+      expect(removed.counts.source_records).toBe(1)
 
       // Leaving tenant is completely gone.
       expect((await store.listTenants()).map((t) => t.tenantId)).toEqual(['staying'])
       expect(await store.listMovements({ tenantId: 'leaving' })).toEqual([])
+      expect(await store.listMovementSourceRecords('leaving', leaving.movement.id)).toEqual([])
       expect(await store.listExpectations({ tenantId: 'leaving' })).toEqual([])
       expect(await store.listJournalEntries({ tenantId: 'leaving' })).toEqual([])
       expect(await store.listExceptions({ tenantId: 'leaving' })).toEqual([])
@@ -233,6 +242,7 @@ export function describeTenantAdminConformance(
 
       // Staying tenant is byte-for-byte unchanged.
       expect(await store.listMovements({ tenantId: 'staying' })).toEqual(beforeStaying.movements)
+      expect(await store.listMovementSourceRecords('staying', staying.movement.id)).toHaveLength(1)
       expect(await store.listExpectations({ tenantId: 'staying' })).toEqual(beforeStaying.expectations)
       expect(await store.listJournalEntries({ tenantId: 'staying' })).toEqual(beforeStaying.journal)
       expect(await store.listExceptions({ tenantId: 'staying' })).toEqual(beforeStaying.exceptions)

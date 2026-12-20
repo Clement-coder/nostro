@@ -344,7 +344,8 @@ export interface SyncStateRow {
 
 /** Read access. Every lookup is scoped by tenant; ids from another tenant read as absent. */
 export interface StoreReader extends JournalReader {
-i  /** Read the private rematch position and latest invoice event in one round trip. */
+  listMovementSourceRecords(tenantId: string, movementId: string): Promise<SourceRecord[]>
+  /** Read the private rematch position and latest invoice event in one round trip. */
   rematchWindow(key: CursorKey): Promise<{ position: number | null; latest: number; pruned: number }>
   getEntity(tenantId: string, id: string): Promise<Entity | null>
   listEntities(query: EntityQuery): Promise<Entity[]>
@@ -420,6 +421,7 @@ i  /** Read the private rematch position and latest invoice event in one round t
  * default isolation level.
  */
 export interface StoreTx extends StoreReader, JournalTx {
+  insertMovementSourceRecords(records: readonly MovementSourceRecord[]): Promise<void>
   /** Lock the invoice before checking its state for a write. */
   getExpectation(tenantId: string, id: string, lock?: boolean): Promise<Expectation | null>
   /** Lock the movement and invoice, mark the live allocation reversed and recompute invoice status. */

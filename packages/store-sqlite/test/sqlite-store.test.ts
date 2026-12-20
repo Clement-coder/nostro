@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterAll, describe, expect, it } from 'vitest'
-import type { StoreTx } from '@nostro-labs/nostro'
+import type { MovementSource, StoreTx } from '@nostro-labs/nostro'
 import {
   DISPOSITIONS,
   EVENT_TYPES,
@@ -20,6 +20,7 @@ import {
   SchemaVersionError,
   TENANT_DELETE_ORDER,
   doctor,
+  sync,
 } from '@nostro-labs/nostro'
 import { describeStoreConformance, describeStoreProperties, describeTenantAdminConformance } from '@nostro-labs/store-conformance'
 import { SqliteStore, registerJournalFunctions } from '../src/index.js'

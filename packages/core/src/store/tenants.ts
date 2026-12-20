@@ -99,6 +99,8 @@ export const TENANT_DELETE_ORDER = [
   'journal_period_actions',
   'refund_links',
   'internal_transfer_links',
+  'movement_source_records',
+  'source_records',
   'movement_valuations',
   'decisions',
   'allocations',

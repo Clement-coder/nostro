@@ -4163,6 +4163,47 @@
           ],
           "type": "object"
         },
+        "SourceRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "digest": {
+              "type": "string"
+            },
+            "firstSeenAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "json": {},
+            "kind": {
+              "enum": [
+                "effect",
+                "operation",
+                "transaction"
+              ]
+            },
+            "network": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "network",
+            "kind",
+            "id",
+            "digest",
+            "json",
+            "firstSeenAt"
+          ],
+          "type": "object"
+        },
+        "SourceRecords": {
+          "items": {
+            "$ref": "#/components/schemas/SourceRecord"
+          },
+          "type": "array"
+        },
         "SyncState": {
           "additionalProperties": false,
           "properties": {
@@ -9278,6 +9319,92 @@
             }
           ],
           "summary": "Explain one movement's recorded decision and whether today's engine agrees"
+        }
+      },
+      "/v1/movements/{id}/source-records": {
+        "get": {
+          "operationId": "getMovementSourceRecords",
+          "parameters": [
+            {
+              "description": "The movement's id.",
+              "in": "path",
+              "name": "id",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/SourceRecords"
+                  }
+                }
+              },
+              "description": "OK"
+            },
+            "400": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The request was malformed: an unknown or invalid parameter or field (`invalid_request`)."
+            },
+            "401": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No valid API key (`unauthorized`)."
+            },
+            "403": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "The API key lacks the scope this operation needs (`forbidden`)."
+            },
+            "404": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "No such movement in this tenant (`not_found`)."
+            },
+            "500": {
+              "content": {
+                "application/problem+json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              },
+              "description": "Something failed inside the server (`internal`); the detail says nothing more."
+            }
+          },
+          "security": [
+            {
+              "apiKey": [
+                "read"
+              ]
+            }
+          ],
+          "summary": "Raw Horizon records retained for one movement"
         }
       },
       "/v1/openapi.json": {

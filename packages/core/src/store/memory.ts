@@ -1838,6 +1838,9 @@ export class MemoryStore extends MemoryReader implements LoadableStore, TenantAd
               draft.internalTransferLinks.set(internalTransferKey(link), link)
             }
             break
+          case 'movement_source_record':
+            await tx.insertMovementSourceRecords([{ ...rec.data, tenantId }])
+            break
           case 'refund_link':
             draft.refunds.set(rec.data.id, Object.freeze({ ...rec.data, tenantId }))
             break
@@ -2069,6 +2072,13 @@ export class MemoryStore extends MemoryReader implements LoadableStore, TenantAd
       dropMapByTenantPrefix('__movement_keys__', draft.movementKeys)
       delete counts['__movement_keys__']
 
+      let sourceLinks = 0
+      for (const mid of removedMovementIds) {
+        sourceLinks += draft.movementSourceRecords.get(mid)?.size ?? 0
+        draft.movementSourceRecords.delete(mid)
+      }
+      addCount('movement_source_records', sourceLinks)
+      dropMapValues('source_records', draft.sourceRecords)
       dropMapValues('movements', draft.movements)
       dropMapValues('expectations', draft.expectations)
       dropMapValues('schedules', draft.schedules)

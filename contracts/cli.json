@@ -1570,6 +1570,9 @@
         "interval": {
           "type": "string"
         },
+        "keep-source-records": {
+          "type": "boolean"
+        },
         "keys-file": {
           "type": "string"
         },
@@ -1632,6 +1635,9 @@
         "profile": {
           "type": "string"
         },
+        "source": {
+          "type": "boolean"
+        },
         "tenant": {
           "type": "string"
         }
@@ -1668,6 +1674,9 @@
           "type": "string"
         },
         "json": {
+          "type": "boolean"
+        },
+        "keep-source-records": {
           "type": "boolean"
         },
         "network": {

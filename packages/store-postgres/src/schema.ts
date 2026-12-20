@@ -796,7 +796,34 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
 
   // Row-level security is available in the schema. Applications opt in by
   // setting the tenant GUC; the migration bypass is set only by migrate().
-  (s) => rlsPolicySql(s, RLS_TENANT_SETTING, TENANT_TABLES.filter((table) => table !== 'export_batches')),
+  // The tables that existed when RLS was introduced. A literal list, so later tenant tables (which get
+  // their policies in their own migration) never change this migration's SQL or checksum.
+  (s) => rlsPolicySql(s, RLS_TENANT_SETTING, [
+    'movements',
+    'expectations',
+    'allocations',
+    'exceptions',
+    'cursors',
+    'journal_entries',
+    'journal_lines',
+    'events',
+    'journal_period_actions',
+    'expectation_reference_index',
+    'exports',
+    'accrual_modes',
+    'event_prune_state',
+    'movement_valuations',
+    'refund_links',
+    'webhook_delivery_attempts',
+    'webhook_rewinds',
+    'account_openings',
+    'entities',
+    'account_entities',
+    'internal_transfer_links',
+    'api_keys',
+    'watched_accounts',
+    'sync_state',
+  ]),
   // 19: the engine decision behind every automatic allocation and every other
   // decided disposition, for audit and read-only replay.
   (s) => `
@@ -995,6 +1022,21 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
   (s) => `
     ALTER TABLE ${s}.journal_period_actions ADD COLUMN IF NOT EXISTS accepted_open text,
       ADD COLUMN IF NOT EXISTS blocker_counts jsonb;
+  `,
+  (s) => `
+    CREATE TABLE ${s}.source_records (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, tenant_id text NOT NULL, network text NOT NULL,
+      kind text NOT NULL CHECK (kind IN ('effect','operation','transaction')), horizon_id text NOT NULL,
+      digest text NOT NULL, json jsonb NOT NULL, first_seen_at timestamptz NOT NULL,
+      UNIQUE (tenant_id,network,kind,horizon_id,digest)
+    );
+    CREATE TABLE ${s}.movement_source_records (
+      tenant_id text NOT NULL, movement_id text NOT NULL REFERENCES ${s}.movements(id),
+      source_record_id bigint NOT NULL REFERENCES ${s}.source_records(id),
+      PRIMARY KEY (movement_id,source_record_id)
+    );
+    CREATE INDEX movement_source_records_tenant ON ${s}.movement_source_records(tenant_id,movement_id);
+    ${rlsPolicySql(s, RLS_TENANT_SETTING, ['source_records', 'movement_source_records'])}
   `,
 ]
 
