@@ -24,8 +24,8 @@ import type {
 } from '../model/index.js'
 import { ValidationError, assertStorableText, assertValidExpectationChanges, signedAmount } from '../model/index.js'
 import { Money, isSameCodeDifferentIssuer } from '../money/index.js'
-import type { Resolution } from './store.js'
-import { ConstraintError } from './store.js'
+import type { Resolution, StoreTx } from './store.js'
+import { ConstraintError, NotFoundError } from './store.js'
 
 export function sumAmounts(amounts: readonly Money[], like: Money): Money {
   return amounts.reduce((acc, m) => acc.add(m), Money.zero(like.asset, like.decimals))
@@ -434,4 +434,37 @@ export function checkJournalEntry(
       `movement ${movement.id}'s cash leg would net to ${cash}, but the movement is ${target}`,
     )
   }
+}
+
+export async function reversalInputs(tx: StoreTx, tenantId: string, id: string, reason: string) {
+  if (!reason.trim()) throw new ValidationError('reason', 'a reversal reason is required')
+  assertStorableText('reason', reason)
+  const [allocation] = await tx.listAllocations({ tenantId, id, includeReversed: true })
+  if (!allocation) throw new NotFoundError('allocation', id)
+  const movement = await tx.getMovement(tenantId, allocation.movementId)
+  if (!movement) throw new NotFoundError('movement', allocation.movementId)
+  if (movement.disposition === 'ignored' || allocation.reversedAt ||
+      !(await tx.listAllocations({ tenantId, id })).length) {
+    throw new ConstraintError('allocation_reversal', 'allocation is no longer reversible')
+  }
+  if ((await tx.listRefundLinks({ tenantId, movementIds: [movement.id] })).length) {
+    throw new ConstraintError('allocation_reversal', 'payment has been refunded')
+  }
+  return { movement, allocation }
+}
+
+/** Called under the expectation lock, in the transaction changing its state. */
+export async function closeExpiry(
+  tx: StoreTx, e: Expectation, status: ExpectationStatus, expiresAt = e.expiresAt,
+): Promise<void> {
+  let note: string
+  if (status === 'settled') note = 'Expectation settled'
+  else if (status === 'cancelled') note = 'Expectation cancelled'
+  else if (e.expiresAt && expiresAt?.getTime() !== e.expiresAt.getTime()) {
+    note = expiresAt ? 'Expiry date changed' : 'Expiry cleared'
+  } else return
+  const rows = await tx.listExceptions({
+    tenantId: e.tenantId, expectationId: e.id, code: 'EXPECTATION_EXPIRED', status: 'open',
+  })
+  for (const row of rows) await tx.resolveException(e.tenantId, row.id, { status: 'resolved', note })
 }

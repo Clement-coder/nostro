@@ -204,12 +204,13 @@ allocation.
 ### Expiry sweep
 
 `EXPECTATION_EXPIRED` is an expectation-level exception, not a movement disposition.
-`sweepExpectations({ store, tenantId, asOf?, limit? })` pages through open and part-paid expectations
-(500 at a time by default) and opens one exception for each whose `expiresAt` is on or before `asOf`
-(default now). The exception carries the expectation id, account, current amount, a detail with the
-reference and expiry, and evidence `{ asOf, status }`. The sweep is idempotent: an expectation with
-any earlier `EXPECTATION_EXPIRED` exception, open, resolved or dismissed, is left alone. It does not
-settle, cancel or otherwise change the expectation. The sweep treats expiry as inclusive; matching's
+`sweepExpectations({ store, tenantId, asOf?, limit? })` uses the indexed `expiresBefore` filter
+to page through open or partially paid invoices expiring by the cutoff (default now).
+The exception records the unpaid balance at detection and the expiry date in evidence.
+Settlement, cancellation and expiry changes resolve the open exception atomically.
+A dismissed date stays dismissed, but a later date can trigger a new exception.
+Check `errors` for failed writes. Constraint conflicts and already handled dates count as skipped.
+The sweep treats expiry as inclusive; matching's
 late exception is a separate, strict past-due-window check that refuses only payments made after the
 expiry instant with `LATE_BEYOND_WINDOW`. Both can legitimately produce an exception for the same truly
 late, unpaid expectation: the sweep raises `EXPECTATION_EXPIRED` against the expectation and matching
@@ -268,3 +269,17 @@ with no allocations qualify. The engine compares all current candidates and requ
 an identifier on the winner. A tie or payer and amount alone stays with a person.
 Resolution preserves prior evidence and records the new decision and journal adjustment
 in the transaction holding the payment lock.
+
+### Subscription schedules
+
+Use `nostro schedule create 'SUB-{period}' --account <G-address> --amount 10 --cadence monthly:31 --start-at 2026-01-01 --memo SUB-42 --payers <G-address> --due-after-days 2 --expires-after-days 14`.
+The monthly day clamps to the last day of shorter months. Due and expiry offsets count
+UTC days from the period date. Due defaults to zero days and expiry is optional.
+Generation records its last period transactionally. Amending metadata preserves the
+schedule identity. When identifiers tie within one schedule, the oldest unpaid period
+wins. Excess stays an overpayment and a fully paid schedule yields a duplicate.
+Ties across schedules still require review.
+
+### Allocation reversals
+
+Run `nostro reverse <allocation-id> --reason "wrong invoice"` or POST a JSON reason to `/v1/allocations/:id/reverse`. The invoice reopens and the entire unexplained balance returns to manual review as PARTIAL_UNRESOLVED. Use apply to select the correct invoice. Refunded payments and prohibited journal entries cannot be reversed.

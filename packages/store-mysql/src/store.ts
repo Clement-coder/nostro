@@ -107,7 +107,9 @@ import {
   eventCursorKey,
   amendExpectationRecord,
   checkAllocation,
+  allocationReversed, reversalInputs,
   checkCancel,
+  closeExpiry,
   checkCursorValue,
   checkDisposition,
   checkJournalEntry,
@@ -373,6 +375,7 @@ class MysqlReader implements StoreReader {
       .add((p) => `asset = ${p}`, q.asset)
       .add((p) => `direction = ${p}`, q.direction)
       .in((p) => `status IN (${p})`, q.status)
+      .add((p) => `expires_at <= ${p}`, q.expiresBefore)
       .add((p) => `muxed_id = ${p}`, q.muxedId === undefined ? undefined : q.muxedId.toString())
       .add((p) => `seq > ${p}`, q.afterSeq)
     const sql = `SELECT * FROM ${this.s}.expectations${w} ORDER BY seq${w.limit(q.limit)}`
@@ -383,11 +386,12 @@ class MysqlReader implements StoreReader {
     if (q.movementIds?.length === 0 || q.expectationIds?.length === 0) return []
     const w = new Where()
       .add((p) => `tenant_id = ${p}`, q.tenantId)
+      .add((p) => `id = ${p}`, q.id)
       .add((p) => `movement_id = ${p}`, q.movementId)
       .in((p) => `movement_id IN (${p})`, q.movementIds)
       .add((p) => `expectation_id = ${p}`, q.expectationId)
       .in((p) => `expectation_id IN (${p})`, q.expectationIds)
-    return (await this.run<AllocationRow>(`SELECT * FROM ${this.s}.allocations${w} ORDER BY seq`, w.params)).map(
+    return (await this.run<AllocationRow>(`SELECT * FROM ${this.s}.allocations${w}${q.includeReversed ? '' : ' AND reversed_at IS NULL'} ORDER BY seq`, w.params)).map(
       toAllocation,
     )
   }
@@ -962,13 +966,19 @@ class MysqlTx extends MysqlReader implements StoreTx {
     return movement
   }
 
-  private async lockExpectation(tenantId: string, id: string): Promise<Expectation> {
+  override async getExpectation(tenantId: string, id: string, lock = false): Promise<Expectation | null> {
+    if (!lock) return super.getExpectation(tenantId, id)
     const [row] = await this.run<ExpectationRow>(
       `SELECT * FROM ${this.s}.expectations WHERE tenant_id = ? AND id = ? FOR UPDATE`,
       [tenantId, id],
     )
-    if (row === undefined) throw new NotFoundError('expectation', id)
-    return toExpectation(row)
+    return row === undefined ? null : toExpectation(row)
+  }
+
+  private async lockExpectation(tenantId: string, id: string): Promise<Expectation> {
+    const e = await this.getExpectation(tenantId, id, true)
+    if (!e) throw new NotFoundError('expectation', id)
+    return e
   }
 
   override async getMovement(tenantId: string, id: string): Promise<Movement | null> {
@@ -1478,12 +1488,22 @@ class MysqlTx extends MysqlReader implements StoreTx {
     await this.run(
       `INSERT INTO ${this.s}.schedules (
          id, tenant_id, reference_pattern, account, direction, asset, decimals, amount,
-         memo_type, memo_value, memo_text, payers, cadence, start_at, end_at, ended_at, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, n.tenantId, n.referencePattern, n.account, n.direction ?? 'credit', n.amount.asset, n.amount.decimals, n.amount.raw.toString(), memoType, memoValue, memoText, JSON.stringify(n.payers ?? []), JSON.stringify(n.cadence), n.startAt, n.endAt ?? null, null, now, now],
+         memo_type, memo_value, memo_text, payers, cadence, start_at, end_at, ended_at, created_at, updated_at, due_after_days, expires_after_days
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, n.tenantId, n.referencePattern, n.account, n.direction ?? 'credit', n.amount.asset, n.amount.decimals, n.amount.raw.toString(), memoType, memoValue, memoText, JSON.stringify(n.payers ?? []), JSON.stringify(n.cadence), n.startAt, n.endAt ?? null, null, now, now, n.dueAfterDays ?? 0, n.expiresAfterDays ?? null],
     )
     const [row] = await this.run<ScheduleRow>(`SELECT * FROM ${this.s}.schedules WHERE id = ?`, [id])
     return toSchedule(row!)
+  }
+
+  async advanceSchedule(tenantId: string, id: string, through: Date): Promise<boolean> {
+    const [row] = await this.run<ScheduleRow>(
+      `SELECT * FROM ${this.s}.schedules WHERE tenant_id = ? AND id = ? FOR UPDATE`, [tenantId, id],
+    )
+    if (!row || row.ended_at || (row.generated_through && row.generated_through >= through)) return false
+    await this.run(`UPDATE ${this.s}.schedules SET generated_through = ? WHERE tenant_id = ? AND id = ?`,
+      [through, tenantId, id])
+    return true
   }
 
   async endSchedule(tenantId: string, id: string, endedAt: Date): Promise<Schedule> {
@@ -1693,6 +1713,8 @@ class MysqlTx extends MysqlReader implements StoreTx {
         n.expiresAt ?? null,
         'open',
         JSON.stringify(n.metadata ?? {}),
+        n.scheduleId ?? null,
+        n.schedulePeriod ?? null,
         fingerprintSuffix == null ? null : fingerprintSuffix.toString(),
         now,
         now,
@@ -1704,7 +1726,7 @@ class MysqlTx extends MysqlReader implements StoreTx {
       await this.run(
         `INSERT INTO ${this.s}.expectations (
            id, tenant_id, reference, account, direction, asset, decimals, amount, muxed_id,
-           memo_type, memo_value, memo_text, payers, due_at, expires_at, status, metadata,
+           memo_type, memo_value, memo_text, payers, due_at, expires_at, status, metadata, schedule_id, schedule_period,
            fingerprint_suffix, created_at, updated_at
          ) VALUES ${insert.sql}`,
         insert.params,
@@ -1757,6 +1779,7 @@ class MysqlTx extends MysqlReader implements StoreTx {
     const [row] = await this.run<ExpectationRow>(`SELECT * FROM ${this.s}.expectations WHERE id = ?`, [id])
     const next = toExpectation(row!)
     await this.emit(expectationChanged(next, null))
+    await closeExpiry(this, e, next.status)
     return next
   }
 
@@ -1812,7 +1835,21 @@ class MysqlTx extends MysqlReader implements StoreTx {
       )
     }
     await this.emit(expectationAmended(saved, e, reason))
+    await closeExpiry(this, e, saved.status, saved.expiresAt)
     return saved
+  }
+
+  async reverseAllocation(tenantId: string, id: string, reason: string): Promise<Allocation> {
+    const { movement, allocation } = await reversalInputs(this, tenantId, id, reason)
+    const e = await this.lockExpectation(tenantId, allocation.expectationId)
+    const now = this.now()
+    await this.run(`UPDATE ${this.s}.allocations SET reversed_at = ?, reversal_reason = ? WHERE tenant_id = ? AND id = ? AND reversed_at IS NULL`, [now, reason, tenantId, id])
+    const remaining = await this.listAllocations({ tenantId, expectationId: e.id })
+    const status = remaining.length ? 'partially_paid' : 'open'
+    await this.run(`UPDATE ${this.s}.expectations SET status = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`, [status, now, tenantId, e.id])
+    const reversed = { ...allocation, reversedAt: now, reversalReason: reason }
+    await this.emit(allocationReversed(reversed, { ...e, status, updatedAt: now }, movement))
+    return reversed
   }
 
   async allocate(n: NewAllocation): Promise<Allocation> {
@@ -1845,6 +1882,7 @@ class MysqlTx extends MysqlReader implements StoreTx {
       const [updated] = await this.run<ExpectationRow>(`SELECT * FROM ${this.s}.expectations WHERE id = ?`, [e.id])
       await this.emit(expectationChanged(toExpectation(updated!), allocation))
     }
+    await closeExpiry(this, e, status)
     return allocation
   }
 
@@ -2335,15 +2373,15 @@ export class MysqlStore extends MysqlReader implements MigratableStore, Loadable
             break
           case 'schedule': {
             const [mt, mv, mb] = memoColumns(rec.data.memo)
-            await exec(`INSERT INTO ${this.s}.schedules (id, tenant_id, reference_pattern, account, direction, asset, decimals, amount, memo_type, memo_value, memo_text, payers, cadence, start_at, end_at, ended_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-              rec.data.id, tenantId, rec.data.referencePattern, rec.data.account, rec.data.direction, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), mt, mv, mb, JSON.stringify(rec.data.payers), JSON.stringify(rec.data.cadence), rec.data.startAt, rec.data.endAt, rec.data.endedAt, rec.data.createdAt, rec.data.updatedAt,
+            await exec(`INSERT INTO ${this.s}.schedules (id, tenant_id, reference_pattern, account, direction, asset, decimals, amount, memo_type, memo_value, memo_text, payers, cadence, start_at, end_at, ended_at, created_at, updated_at, due_after_days, expires_after_days, generated_through) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.referencePattern, rec.data.account, rec.data.direction, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), mt, mv, mb, JSON.stringify(rec.data.payers), JSON.stringify(rec.data.cadence), rec.data.startAt, rec.data.endAt, rec.data.endedAt, rec.data.createdAt, rec.data.updatedAt, rec.data.dueAfterDays, rec.data.expiresAfterDays, rec.data.generatedThrough,
             ])
             break
           }
           case 'expectation': {
             const [mt, mv, mb] = memoColumns(rec.data.memo)
-            await exec(`INSERT INTO ${this.s}.expectations (id, tenant_id, reference, account, direction, asset, decimals, amount, muxed_id, memo_type, memo_value, memo_text, payers, due_at, expires_at, status, cancel_reason, metadata, fingerprint_suffix, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-              rec.data.id, tenantId, rec.data.reference, rec.data.account, rec.data.direction, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), rec.data.muxedId == null ? null : rec.data.muxedId.toString(), mt, mv, mb, JSON.stringify(rec.data.payers), rec.data.dueAt, rec.data.expiresAt, rec.data.status, rec.data.cancelReason, JSON.stringify(rec.data.metadata), rec.data.fingerprintSuffix == null ? null : rec.data.fingerprintSuffix.toString(), rec.data.createdAt, rec.data.updatedAt,
+            await exec(`INSERT INTO ${this.s}.expectations (id, tenant_id, reference, account, direction, asset, decimals, amount, muxed_id, memo_type, memo_value, memo_text, payers, due_at, expires_at, status, cancel_reason, metadata, fingerprint_suffix, created_at, updated_at, schedule_id, schedule_period) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+              rec.data.id, tenantId, rec.data.reference, rec.data.account, rec.data.direction, rec.data.amount.asset, rec.data.amount.decimals, rec.data.amount.raw.toString(), rec.data.muxedId == null ? null : rec.data.muxedId.toString(), mt, mv, mb, JSON.stringify(rec.data.payers), rec.data.dueAt, rec.data.expiresAt, rec.data.status, rec.data.cancelReason, JSON.stringify(rec.data.metadata), rec.data.fingerprintSuffix == null ? null : rec.data.fingerprintSuffix.toString(), rec.data.createdAt, rec.data.updatedAt, rec.data.scheduleId ?? null, rec.data.schedulePeriod ?? null,
             ])
             for (const normalized of expectationReferenceKeys(rec.data.reference, rec.data.memo)) {
               await exec(`INSERT IGNORE INTO ${this.s}.expectation_reference_index (tenant_id, normalized, expectation_id) VALUES (?, ?, ?)`, [

@@ -148,6 +148,7 @@ const EVENT_TYPES = list([
   'expectation.partially_paid',
   'expectation.settled',
   'expectation.cancelled',
+  'allocation.reversed',
   'expectation.amended',
   'exception.opened',
   'exception.resolved',
@@ -922,6 +923,32 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
     CREATE INDEX IF NOT EXISTS expectations_tenant_seq ON ${s}.expectations (tenant_id, seq);
     CREATE INDEX IF NOT EXISTS exceptions_tenant_seq ON ${s}.exceptions (tenant_id, seq);
     CREATE INDEX IF NOT EXISTS journal_entries_tenant_seq ON ${s}.journal_entries (tenant_id, seq);
+  `,
+  (s) => `
+    UPDATE ${s}.exceptions x SET evidence = jsonb_set(x.evidence::jsonb, '{expiresAt}',
+      coalesce(to_jsonb(to_char(e.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')), 'null'::jsonb))::json
+      FROM ${s}.expectations e WHERE x.code = 'EXPECTATION_EXPIRED'
+      AND e.tenant_id = x.tenant_id AND e.id = x.expectation_id;
+    DROP INDEX ${s}.exceptions_expiry_once;
+    CREATE UNIQUE INDEX exceptions_expiry_once ON ${s}.exceptions (tenant_id, expectation_id)
+      WHERE code = 'EXPECTATION_EXPIRED' AND status = 'open';
+    CREATE INDEX IF NOT EXISTS expectations_expiry ON ${s}.expectations (tenant_id, status, expires_at);
+  `,
+  (s) => `
+    ALTER TABLE ${s}.expectations ADD COLUMN IF NOT EXISTS schedule_id TEXT;
+    ALTER TABLE ${s}.expectations ADD COLUMN IF NOT EXISTS schedule_period TEXT;
+    ALTER TABLE ${s}.schedules ADD COLUMN IF NOT EXISTS due_after_days INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ${s}.schedules ADD COLUMN IF NOT EXISTS expires_after_days INTEGER;
+    ALTER TABLE ${s}.schedules ADD COLUMN IF NOT EXISTS generated_through timestamptz;
+    UPDATE ${s}.expectations SET schedule_id = metadata->>'scheduleId', schedule_period = metadata->>'schedulePeriod';
+  `,
+  (s) => `
+    ALTER TABLE ${s}.allocations ADD COLUMN IF NOT EXISTS reversed_at timestamptz,
+      ADD COLUMN IF NOT EXISTS reversal_reason text;
+    ALTER TABLE ${s}.allocations DROP CONSTRAINT IF EXISTS allocations_unique;
+    CREATE UNIQUE INDEX IF NOT EXISTS allocations_unique ON ${s}.allocations (movement_id, expectation_id) WHERE reversed_at IS NULL;
+    ALTER TABLE ${s}.events DROP CONSTRAINT IF EXISTS events_type_check;
+    ALTER TABLE ${s}.events ADD CONSTRAINT events_type_check CHECK (type IN (${EVENT_TYPES}));
   `,
 ]
 

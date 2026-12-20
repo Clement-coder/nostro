@@ -20,6 +20,7 @@ export type EventType =
   | 'expectation.partially_paid'
   | 'expectation.settled'
   | 'expectation.cancelled'
+  | 'allocation.reversed'
   | 'expectation.amended'
   | 'exception.opened'
   | 'exception.resolved'
@@ -33,6 +34,7 @@ export const EVENT_TYPES: readonly EventType[] = [
   'expectation.partially_paid',
   'expectation.settled',
   'expectation.cancelled',
+  'allocation.reversed',
   'expectation.amended',
   'exception.opened',
   'exception.resolved',
@@ -203,6 +205,13 @@ export interface OutboxEventJson {
 
 export function outboxEventJson(e: OutboxEvent): OutboxEventJson {
   return { id: e.id, seq: e.seq, type: e.type, subjectId: e.subjectId, createdAt: e.createdAt.toISOString(), data: e.payload }
+}
+
+export function allocationReversed(allocation: Allocation, expectation: Expectation, movement: Movement): NewOutboxEvent {
+  return {
+    tenantId: movement.tenantId, subjectId: allocation.id, type: 'allocation.reversed',
+    payload: json({ allocation: allocationJson(allocation), expectation: expectationJson(expectation), movement: movementJson(movement) }),
+  }
 }
 
 /** Parse `a,b` into known event types. Returns null if any name is not an event type. */

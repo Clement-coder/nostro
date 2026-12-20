@@ -303,6 +303,21 @@ export function buildOpenApi() {
           responses: { '200': ok('ExpectationDetail'), '404': problem('No such expectation in this tenant (`not_found`).'), ...errors },
         },
       },
+      '/v1/allocations/{id}/reverse': {
+        post: {
+          operationId: 'reverseAllocation',
+          summary: 'Reverse an allocation and reopen its payment for review',
+          parameters: [idParam('allocation')],
+          requestBody: { required: true, content: { 'application/json': { schema: ref('CancelExpectationBody') } } },
+          responses: {
+            '200': ok('ReversedAllocation'),
+            '404': problem('Unknown allocation.'),
+            '409': problem('Already reversed, refunded or accounting period closed.'),
+            '422': problem('A reversal reason is required.'),
+            ...errors,
+          },
+        },
+      },
       '/v1/expectations/{id}/cancel': {
         post: {
           operationId: 'cancelExpectation',
@@ -671,6 +686,7 @@ export function buildOpenApi() {
       'expectation.partially_paid': webhookOp('expectation.partially_paid', 'ExpectationPartiallyPaidEvent', 'An allocation part-paid an expectation'),
       'expectation.settled': webhookOp('expectation.settled', 'ExpectationSettledEvent', 'An allocation paid an expectation in full'),
       'expectation.cancelled': webhookOp('expectation.cancelled', 'ExpectationCancelledEvent', 'An expectation was cancelled'),
+      'allocation.reversed': webhookOp('allocation.reversed', 'AllocationReversedEvent', 'A payment allocation was reversed'),
       'expectation.amended': webhookOp('expectation.amended', 'ExpectationAmendedEvent', 'An expectation was amended'),
       'exception.opened': webhookOp('exception.opened', 'ExceptionOpenedEvent', 'An exception was opened'),
       'exception.resolved': webhookOp('exception.resolved', 'ExceptionResolvedEvent', 'An exception was resolved'),
@@ -684,8 +700,8 @@ export function buildOpenApi() {
         apiKey: { type: 'http', scheme: 'bearer', description: 'An API key; it decides the tenant.' },
       },
       schemas: {
-    Schedule: { type: 'object', additionalProperties: false, required: ['id','referencePattern','account','direction','amount','asset','memo','payers','cadence','startAt','endAt','endedAt','createdAt','updatedAt'], properties: { id: { type: 'string' }, referencePattern: { type: 'string' }, account: { type: 'string' }, direction: { type: 'string', enum: ['credit','debit'] }, amount: { type: 'string' }, asset: { type: 'string' }, memo: { anyOf: [ref('Memo'), { type: 'null' }] }, payers: { type: 'array', items: { type: 'string' } }, cadence: { type: 'object' }, startAt: { type: 'string', format: 'date-time' }, endAt: { anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }] }, endedAt: { anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }] }, createdAt: { type: 'string', format: 'date-time' }, updatedAt: { type: 'string', format: 'date-time' } } },
-    CreateScheduleRequest: { type: 'object', additionalProperties: false, required: ['referencePattern','account','amount','cadence','startAt'], properties: { referencePattern: { type: 'string' }, account: { type: 'string' }, amount: { type: 'string' }, asset: { type: 'string' }, direction: { type: 'string', enum: ['credit','debit'] }, memo: { type: 'object' }, payers: { type: 'array', items: { type: 'string' } }, cadence: { type: 'object' }, startAt: { type: 'string', format: 'date-time' }, endAt: { type: 'string', format: 'date-time' } } },
+    Schedule: { type: 'object', additionalProperties: false, required: ['id','referencePattern','account','direction','amount','asset','memo','payers','cadence','startAt','endAt','endedAt','createdAt','updatedAt'], properties: { id: { type: 'string' }, dueAfterDays: { type: 'integer', minimum: 0, maximum: 3650000, default: 0 }, expiresAfterDays: { anyOf: [{ type: 'integer', minimum: 0 }, { type: 'null' }] }, referencePattern: { type: 'string' }, account: { type: 'string' }, direction: { type: 'string', enum: ['credit','debit'] }, amount: { type: 'string' }, asset: { type: 'string' }, memo: { anyOf: [ref('Memo'), { type: 'null' }] }, payers: { type: 'array', items: { type: 'string' } }, cadence: { type: 'object', description: 'Daily, weekly or monthly. Monthly days 1–31 clamp to the last day of shorter months.' }, startAt: { type: 'string', format: 'date-time' }, endAt: { anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }] }, endedAt: { anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }] }, createdAt: { type: 'string', format: 'date-time' }, updatedAt: { type: 'string', format: 'date-time' } } },
+    CreateScheduleRequest: { type: 'object', additionalProperties: false, required: ['referencePattern','account','amount','cadence','startAt'], properties: { dueAfterDays: { type: 'integer', minimum: 0, maximum: 3650000, default: 0 }, expiresAfterDays: { type: 'integer', minimum: 0, maximum: 3650000 }, referencePattern: { type: 'string' }, account: { type: 'string' }, amount: { type: 'string' }, asset: { type: 'string' }, direction: { type: 'string', enum: ['credit','debit'] }, memo: { type: 'object' }, payers: { type: 'array', items: { type: 'string' } }, cadence: { type: 'object', description: 'Daily, weekly or monthly. Monthly days 1–31 clamp to the last day of shorter months.' }, startAt: { type: 'string', format: 'date-time' }, endAt: { type: 'string', format: 'date-time' } } },
     SchedulePage: { type: 'object', additionalProperties: false, required: ['items'], properties: { items: { type: 'array', items: ref('Schedule') }, next: { type: 'string' } } },
         ...components,
         TrialBalanceLine: {

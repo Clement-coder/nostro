@@ -38,9 +38,10 @@ import {
   normalizeReference,
   postJournal,
   applyMovement, rematch,
-  reconcile,
+  reconcile, reverseAllocation,
   rewindConsumer,
   sweepExpectations,
+  generateExpectations,
 } from '@nostro-labs/nostro'
 import type { ConformanceOptions } from './contract.js'
 import { assertContractVersion } from './contract.js'
@@ -1448,10 +1449,58 @@ export function describeStoreConformance(
         expect(first.scanned).toBe(2)
         expect(first.expired).toBe(2)
         const raised = await store.listExceptions({ tenantId: T, code: 'EXPECTATION_EXPIRED' })
+        expect(raised.find((x) => x.expectationId === part.id)?.amount).toEqual(usdc('6'))
         expect(raised.map((x) => x.expectationId).sort()).toEqual([open.id, part.id].sort())
         const second = await sweepExpectations({ store, tenantId: T, asOf })
         expect(second.expired).toBe(0)
         expect(await store.listExceptions({ tenantId: T, code: 'EXPECTATION_EXPIRED' })).toHaveLength(2)
+      })
+
+      for (const action of ['settle', 'cancel', 'extend', 'clear'] as const) {
+        it('resolves an expiry on ' + action, async () => {
+          const e = await store.transaction(tx => tx.insertExpectation({
+            tenantId: T, reference: 'EXP', account: ACCOUNT, amount: usdc('10'), expiresAt: new Date('2026-01-01'),
+          }))
+          const sweep = () => sweepExpectations({ store, tenantId: T, asOf: new Date('2026-03-01') })
+          expect((await sweep()).expired).toBe(1)
+          if (action === 'settle') {
+            const m = await record({ amount: e.amount })
+            await store.transaction(tx => tx.allocate({
+              tenantId: T, movementId: m.id, expectationId: e.id, amount: e.amount, strategy: 'manual',
+            }))
+          } else if (action === 'cancel') {
+            await store.transaction(tx => tx.cancelExpectation(T, e.id, 'void'))
+          } else {
+            const expiresAt = action === 'clear' ? null : new Date('2026-02-01')
+            await store.transaction(tx => tx.amendExpectation(T, e.id, { expiresAt }, 'change expiry'))
+          }
+          const [old] = await store.listExceptions({ tenantId: T, expectationId: e.id })
+          expect(old?.status).toBe('resolved')
+          expect(await store.listEvents({ tenantId: T })).toContainEqual(
+            expect.objectContaining({ type: 'exception.resolved', subjectId: old!.id }),
+          )
+          expect((await sweep()).expired).toBe(action === 'extend' ? 1 : 0)
+          if (action === 'extend') {
+            const [fresh] = await store.listExceptions({ tenantId: T, expectationId: e.id, status: 'open' })
+            await store.transaction(tx => tx.resolveException(T, fresh!.id, { status: 'dismissed', note: 'accepted' }))
+            expect((await sweep()).expired).toBe(0)
+          }
+        })
+      }
+
+      it('leaves no open expiry when payment races the sweep', async () => {
+        const e = await store.transaction(tx => tx.insertExpectation({
+          tenantId: T, reference: 'EXP', account: ACCOUNT, amount: usdc('10'), expiresAt: new Date('2026-01-01'),
+        }))
+        const m = await record({ amount: e.amount })
+        const [result] = await Promise.all([
+          sweepExpectations({ store, tenantId: T, asOf: new Date('2026-03-01') }),
+          store.transaction(tx => tx.allocate({
+            tenantId: T, movementId: m.id, expectationId: e.id, amount: e.amount, strategy: 'manual',
+          })),
+        ])
+        expect(result.errors).toEqual([])
+        expect(await store.listExceptions({ tenantId: T, expectationId: e.id, status: 'open' })).toEqual([])
       })
 
       it('raises only one expiry when two sweeps race', async () => {
@@ -1578,6 +1627,58 @@ export function describeStoreConformance(
       })
     })
 
+    describe('allocation reversals', () => {
+      for (const mode of ['automatic', 'manual', 'partial'] as const) {
+        it('reverses a ' + mode + ' payment and permits reassignment', async () => {
+          const wrong = await expect10('WRONG')
+          const m = await record({
+            amount: usdc('10'), ...(mode === 'automatic' ? { memo: { type: 'text' as const, value: wrong.reference } } : {}),
+          })
+          await reconcile({ store, tenantId: T })
+          const apply = (expectationId: string) => applyMovement({
+            store, tenantId: T, movementId: m.id, allocations: [{ expectationId }], note: 'correct invoice',
+          })
+          if (mode !== 'automatic') {
+            await applyMovement({ store, tenantId: T, movementId: m.id, note: 'initial',
+              allocations: [{ expectationId: wrong.id, amount: usdc(mode === 'partial' ? '4' : '10') }] })
+          }
+          const query = { tenantId: T, movementId: m.id }
+          const [a] = await store.listAllocations(query)
+          const reverse = () => reverseAllocation({ store, tenantId: T, allocationId: a!.id, reason: 'wrong invoice' })
+          await reverse()
+          await expect(reverse()).rejects.toBeInstanceOf(ConstraintError)
+          expect(await store.listAllocations(query)).toEqual([])
+          expect(await store.listAllocations({ ...query, includeReversed: true })).toMatchObject([{ reversalReason: 'wrong invoice' }])
+          expect((await store.getExpectation(T, wrong.id))?.status).toBe('open')
+          expect(await store.listExceptions({ ...query, status: 'open' })).toMatchObject([
+            { code: 'PARTIAL_UNRESOLVED', amount: m.amount },
+          ])
+          expect((await reconcile({ store, tenantId: T })).processed).toBe(0)
+          expect((await doctor({ store, tenantId: T })).findings).toEqual([])
+          const target = mode === 'manual' ? wrong : await expect10('RIGHT')
+          await apply(target.id)
+          expect(await store.listAllocations(query)).toMatchObject([{ expectationId: target.id }])
+          expect((await doctor({ store, tenantId: T })).findings).toEqual([])
+        })
+      }
+
+      it('serializes reversal against an allocation to the same invoice', async () => {
+        const e = await expect10('RACE')
+        const m = await record({ memo: { type: 'text', value: 'RACE' }, amount: usdc('10') })
+        await reconcile({ store, tenantId: T })
+        const [a] = await store.listAllocations({ tenantId: T, movementId: m.id })
+        const other = await record({ amount: usdc('10') })
+        const [reverse] = await Promise.allSettled([
+          reverseAllocation({ store, tenantId: T, allocationId: a!.id, reason: 'wrong payer' }),
+          applyMovement({ store, tenantId: T, movementId: other.id, allocations: [{ expectationId: e.id }], note: 'right payer' }),
+        ])
+        expect(reverse.status).toBe('fulfilled')
+        const live = await store.listAllocations({ tenantId: T, expectationId: e.id })
+        expect(live.length).toBeLessThanOrEqual(1)
+        expect((await store.getExpectation(T, e.id))?.status).toBe(live.length ? 'settled' : 'open')
+      })
+    })
+
     describe('late invoices', () => {
       const retry = () => rematch({ store, tenantId: T, limit: 1 })
       const memo = { type: 'text' as const, value: 'INV-1042' }
@@ -1628,6 +1729,38 @@ export function describeStoreConformance(
     })
 
     describe('schedules', () => {
+      it('settles September through November in order for one fixed memo', async () => {
+        const memo = { type: 'text' as const, value: 'SUB-42' }
+        await store.transaction(tx => tx.insertSchedule(schedule({
+          referencePattern: 'SUB-42-{period}', memo, payers: [], amount: usdc('10'),
+          startAt: new Date('2026-09-01'),
+        })))
+        await generateExpectations({ store, tenantId: T, until: new Date('2026-11-30') })
+        for (const period of ['2026-09', '2026-10', '2026-11']) {
+          await record({ memo, amount: usdc('10') })
+          expect((await reconcile({ store, tenantId: T })).allocated).toBe(1)
+          expect((await store.getExpectationByReference(T, 'SUB-42-' + period))?.status).toBe('settled')
+        }
+        expect(await store.listExceptions({ tenantId: T })).toEqual([])
+      })
+
+      it('claims each month once and clamps day 31 in leap February', async () => {
+        const sc = await store.transaction(tx => tx.insertSchedule(schedule({
+          referencePattern: 'SUB-{period}', cadence: { type: 'monthly', dayOfMonth: 31 },
+          startAt: new Date('2024-01-01'), endAt: new Date('2024-03-31'),
+          dueAfterDays: 1, expiresAfterDays: 10,
+        })))
+        const generate = () => generateExpectations({ store, tenantId: T, until: new Date('2024-05-01') })
+        const runs = await Promise.all([generate(), generate()])
+        expect(runs.reduce((count, r) => count + r.created, 0)).toBe(3)
+        const rows = await store.listExpectations({ tenantId: T })
+        expect(rows.map(e => e.schedulePeriod)).toEqual(['2024-01', '2024-02', '2024-03'])
+        expect(rows[1]).toMatchObject({ scheduleId: sc.id, dueAt: new Date('2024-03-01'), expiresAt: new Date('2024-03-10') })
+        await store.transaction(tx => tx.amendExpectation(T, rows[1]!.id, { metadata: { changed: 'yes' } }, 'test'))
+        expect((await store.getExpectation(T, rows[1]!.id))?.scheduleId).toBe(sc.id)
+        expect((await generate()).created).toBe(0)
+      })
+
       const schedule = (over: Partial<NewSchedule> = {}): NewSchedule => ({
         tenantId: T,
         referencePattern: 'RENT-{YYYY}-{MM}',

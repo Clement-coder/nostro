@@ -22,3 +22,7 @@ its allocations sum to its amount, or the residual carries an exception.
 - Reversals are negative-effect allocations plus a reversing journal entry; original rows are never
   mutated, which accounting requires.
 - Allocation must be computed under a row lock on the expectation to prevent over-allocation.
+
+### Allocation reversals
+
+A reversal marks the original positive row once. Only live pairs must be unique. Queries exclude historical rows unless includeReversed is true. Recomputing desired journal lines restores receivables and unapplied funds without moving cash. The payment remains in manual review.

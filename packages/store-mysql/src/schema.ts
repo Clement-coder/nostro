@@ -80,6 +80,7 @@ const EVENT_TYPES = list([
   'expectation.partially_paid',
   'expectation.settled',
   'expectation.cancelled',
+  'allocation.reversed',
   'expectation.amended',
   'exception.opened',
   'exception.resolved',
@@ -711,6 +712,30 @@ export const MIGRATIONS: readonly ((s: string) => readonly string[])[] = [
     `CREATE INDEX expectations_tenant_seq ON ${s}.expectations (tenant_id, seq)`,
     `CREATE INDEX exceptions_tenant_seq ON ${s}.exceptions (tenant_id, seq)`,
     `CREATE INDEX journal_entries_tenant_seq ON ${s}.journal_entries (tenant_id, seq)`,
+  ],
+  (s) => [
+    `UPDATE ${s}.exceptions x JOIN ${s}.expectations e ON e.tenant_id = x.tenant_id AND e.id = x.expectation_id
+     SET x.evidence = JSON_SET(x.evidence, '$.expiresAt',
+       CONCAT(LEFT(DATE_FORMAT(e.expires_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z'))
+     WHERE x.code = 'EXPECTATION_EXPIRED'`,
+    `ALTER TABLE ${s}.exceptions MODIFY COLUMN expired_expectation ${T}
+       GENERATED ALWAYS AS (CASE WHEN code = 'EXPECTATION_EXPIRED' AND status = 'open' THEN expectation_id END) STORED`,
+    `CREATE INDEX expectations_expiry ON ${s}.expectations (tenant_id, status, expires_at)`,
+  ],
+  (s) => [
+    `ALTER TABLE ${s}.expectations ADD COLUMN schedule_id TEXT`,
+    `ALTER TABLE ${s}.expectations ADD COLUMN schedule_period TEXT`,
+    `ALTER TABLE ${s}.schedules ADD COLUMN due_after_days INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE ${s}.schedules ADD COLUMN expires_after_days INTEGER`,
+    `ALTER TABLE ${s}.schedules ADD COLUMN generated_through DATETIME(6)`,
+    `UPDATE ${s}.expectations SET schedule_id = JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.scheduleId')), schedule_period = JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.schedulePeriod'))`,
+  ],
+  (s) => [
+    `ALTER TABLE ${s}.allocations ADD COLUMN reversed_at ${TIME}, ADD COLUMN reversal_reason TEXT,
+       ADD COLUMN live_expectation ${T} GENERATED ALWAYS AS (CASE WHEN reversed_at IS NULL THEN expectation_id END) STORED,
+       DROP INDEX allocations_unique, ADD UNIQUE INDEX allocations_unique (movement_id, live_expectation)`,
+    `ALTER TABLE ${s}.events DROP CHECK events_type_check`,
+    `ALTER TABLE ${s}.events ADD CONSTRAINT events_type_check CHECK (type IN (${EVENT_TYPES}))`,
   ],
 ]
 

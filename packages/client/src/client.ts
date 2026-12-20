@@ -12,6 +12,7 @@ import { pageIterable, type Page, type PageIterable } from './page.js'
 import type {
   AccountLedgerParams,
   AccountLedgerReport,
+  AllocationJson,
   AmendExpectationBody,
   BalanceSheetParams,
   BalanceSheetReport,
@@ -56,6 +57,7 @@ import type {
   ReplayDecisionsParams,
   ReplayWebhookBody,
   ResolveExceptionsBody,
+  ReverseAllocationBody,
   Resolution,
   Rewind,
   Round,
@@ -120,6 +122,8 @@ export interface NostroClient {
   resolveException(id: string, body: ExceptionDecision): Promise<Resolution>
   /** `{ mode, applied, errors, results }` with one result per submitted decision. */
   resolveExceptions(body: ResolveExceptionsBody): Promise<BatchResolution>
+  /** Reverse a live allocation; the payment goes back to manual review. */
+  reverseAllocation(id: string, body: ReverseAllocationBody): Promise<AllocationJson>
   listEvents(params?: PagingParams): PageIterable<JsonObject>
   triggerRound(body?: TriggerRoundBody): Promise<Round>
   getRound(id: string): Promise<Round>
@@ -332,6 +336,10 @@ class Client implements NostroClient {
 
   resolveExceptions(body: ResolveExceptionsBody): Promise<BatchResolution> {
     return this.request({ method: 'POST', path: '/v1/exceptions/resolve', body })
+  }
+
+  reverseAllocation(id: string, body: ReverseAllocationBody): Promise<AllocationJson> {
+    return this.request({ method: 'POST', path: `/v1/allocations/${encodeURIComponent(id)}/reverse`, body })
   }
 
   listEvents(params: PagingParams = {}): PageIterable<JsonObject> {

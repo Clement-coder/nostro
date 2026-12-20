@@ -87,7 +87,9 @@ import type {
 import {
   amendExpectationRecord,
   checkAllocation,
+  reversalInputs,
   checkCancel,
+  closeExpiry,
   checkCursorValue,
   checkDisposition,
   checkJournalEntry,
@@ -115,7 +117,7 @@ import type {
   RewindQuery,
 } from './delivery.js'
 import { DELIVERY_ATTEMPT_LIMIT, DELIVERY_ATTEMPT_TTL_MS } from './delivery.js'
-import { exceptionChanged, expectationAmended, expectationChanged, expectationCreated, journalPosted, movementDecided, movementRecorded } from './events.js'
+import { allocationReversed, exceptionChanged, expectationAmended, expectationChanged, expectationCreated, journalPosted, movementDecided, movementRecorded } from './events.js'
 import { expectationReferenceKeys } from '../matching/reference.js'
 import type { DumpRecord, LoadableStore } from './dump.js'
 import { eventSeqMapper, isOutboxCursor, oldestFirst, verifyLoadedMovements } from './dump.js'
@@ -385,6 +387,7 @@ abstract class MemoryReader implements StoreReader {
       if (q.asset !== undefined && e.amount.asset !== q.asset) continue
       if (q.direction !== undefined && e.direction !== q.direction) continue
       if (q.status !== undefined && !q.status.includes(e.status)) continue
+      if (q.expiresBefore && (!e.expiresAt || e.expiresAt > q.expiresBefore)) continue
       if (q.muxedId !== undefined && e.muxedId !== q.muxedId) continue
       if (q.afterSeq !== undefined && e.seq <= q.afterSeq) continue
       out.push(e)
@@ -400,6 +403,7 @@ abstract class MemoryReader implements StoreReader {
     const expectationIds = q.expectationIds === undefined ? null : new Set(q.expectationIds)
     const out: Allocation[] = []
     for (const a of this.snapshot().allocations.values()) {
+      if ((!q.includeReversed && a.reversedAt) || (q.id !== undefined && q.id !== a.id)) continue
       if (a.tenantId !== q.tenantId) continue
       if (q.movementId !== undefined && a.movementId !== q.movementId) continue
       if (movementIds !== null && !movementIds.has(a.movementId)) continue
@@ -814,7 +818,7 @@ class MemoryTx extends MemoryReader implements StoreTx {
   }
 
   private allocationsOf(field: 'movementId' | 'expectationId', id: string): Allocation[] {
-    return [...this.draft.allocations.values()].filter((a) => a[field] === id)
+    return [...this.draft.allocations.values()].filter((a) => !a.reversedAt && a[field] === id)
   }
 
   /** Append to the event log, in this transaction. */
@@ -1134,6 +1138,9 @@ class MemoryTx extends MemoryReader implements StoreTx {
     const schedule: Schedule = Object.freeze({
       id: this.ids(),
       tenantId: n.tenantId,
+      generatedThrough: null,
+      dueAfterDays: n.dueAfterDays ?? 0,
+      expiresAfterDays: n.expiresAfterDays ?? null,
       referencePattern: n.referencePattern,
       account: n.account,
       direction: n.direction ?? 'credit',
@@ -1149,6 +1156,14 @@ class MemoryTx extends MemoryReader implements StoreTx {
     })
     this.draft.schedules.set(schedule.id, schedule)
     return schedule
+  }
+
+  async advanceSchedule(tenantId: string, id: string, through: Date): Promise<boolean> {
+    this.check()
+    const sc = this.draft.schedules.get(id)
+    if (!sc || sc.tenantId !== tenantId || sc.endedAt || (sc.generatedThrough && sc.generatedThrough >= through)) return false
+    this.draft.schedules.set(id, Object.freeze({ ...sc, generatedThrough: through }))
+    return true
   }
 
   async endSchedule(tenantId: string, id: string, endedAt: Date): Promise<Schedule> {
@@ -1264,6 +1279,8 @@ class MemoryTx extends MemoryReader implements StoreTx {
       expiresAt: n.expiresAt == null ? null : copyDate(n.expiresAt),
       status: 'open',
       cancelReason: null,
+      scheduleId: n.scheduleId ?? null,
+      schedulePeriod: n.schedulePeriod ?? null,
       metadata: Object.freeze({ ...(n.metadata ?? {}) }),
       fingerprintSuffix,
       createdAt: now,
@@ -1288,6 +1305,7 @@ class MemoryTx extends MemoryReader implements StoreTx {
     })
     this.draft.expectations.set(id, next)
     this.emit(expectationChanged(next, null))
+    await closeExpiry(this, e, next.status)
     return next
   }
 
@@ -1309,7 +1327,21 @@ class MemoryTx extends MemoryReader implements StoreTx {
     removeReferenceKeys(this.draft, e)
     addReferenceKeys(this.draft, next)
     this.emit(expectationAmended(next, e, reason))
+    await closeExpiry(this, e, next.status, next.expiresAt)
     return next
+  }
+
+  async reverseAllocation(tenantId: string, id: string, reason: string): Promise<Allocation> {
+    const { movement, allocation } = await reversalInputs(this, tenantId, id, reason)
+    const e = this.expectation(tenantId, allocation.expectationId)
+    const now = this.now()
+    const reversed = Object.freeze({ ...allocation, reversedAt: now, reversalReason: reason })
+    this.draft.allocations.set(id, reversed)
+    const status = this.allocationsOf('expectationId', e.id).length ? 'partially_paid' : 'open'
+    const updated: Expectation = Object.freeze({ ...e, status, updatedAt: now })
+    this.draft.expectations.set(e.id, updated)
+    this.emit(allocationReversed(reversed, updated, movement))
+    return reversed
   }
 
   async allocate(n: NewAllocation): Promise<Allocation> {
@@ -1343,6 +1375,7 @@ class MemoryTx extends MemoryReader implements StoreTx {
     const updated: Expectation = Object.freeze({ ...e, status, updatedAt: now })
     this.draft.expectations.set(e.id, updated)
     if (status !== e.status) this.emit(expectationChanged(updated, allocation))
+    await closeExpiry(this, e, status)
     return allocation
   }
 

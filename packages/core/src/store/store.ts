@@ -97,6 +97,8 @@ export interface AccountOpeningQuery {
 }
 
 export interface ExpectationQuery {
+  /** Inclusive upper bound. Excludes expectations without an expiry. */
+  readonly expiresBefore?: Date
   readonly tenantId: string
   /** Restrict to these ids; an empty list matches no expectations. */
   readonly ids?: readonly string[]
@@ -111,6 +113,8 @@ export interface ExpectationQuery {
 }
 
 export interface AllocationQuery {
+  readonly id?: string
+  readonly includeReversed?: boolean
   readonly tenantId: string
   readonly movementId?: string
   readonly movementIds?: readonly string[]
@@ -337,6 +341,10 @@ export interface StoreReader extends JournalReader {
  * default isolation level.
  */
 export interface StoreTx extends StoreReader, JournalTx {
+  /** Lock the invoice before checking its state for a write. */
+  getExpectation(tenantId: string, id: string, lock?: boolean): Promise<Expectation | null>
+  /** Lock the movement and invoice, mark the live allocation reversed and recompute invoice status. */
+  reverseAllocation(tenantId: string, allocationId: string, reason: string): Promise<Allocation>
   insertEntity(entity: NewEntity): Promise<Entity>
   assignAccountEntity(assignment: NewAccountEntity): Promise<AccountEntity>
   linkInternalTransfer(link: NewInternalTransferLink): Promise<InternalTransferLink>
@@ -421,6 +429,7 @@ export interface StoreTx extends StoreReader, JournalTx {
   /** Insert multiple expectations atomically. One invalid item fails the whole batch and names its index. */
   insertExpectations(batch: readonly NewExpectation[]): Promise<Expectation[]>
   insertSchedule(schedule: NewSchedule): Promise<Schedule>
+  advanceSchedule(tenantId: string, id: string, through: Date): Promise<boolean>
   endSchedule(tenantId: string, id: string, endedAt: Date): Promise<Schedule>
 
   /**
@@ -567,6 +576,7 @@ export interface MigratableStore extends Store {
 }
 
 export type ConstraintName =
+  | 'allocation_reversal'
   | 'allocation_unique'
   | 'allocation_asset'
   | 'allocation_direction'
@@ -618,7 +628,7 @@ export class StoreError extends Error {
 
 export class NotFoundError extends StoreError {
   constructor(
-    public readonly entity: 'movement' | 'expectation' | 'exception' | 'account_opening' | 'entity' | 'account_entity' | 'internal_transfer_link' | 'api_key',
+    public readonly entity: 'allocation' | 'movement' | 'expectation' | 'exception' | 'account_opening' | 'entity' | 'account_entity' | 'internal_transfer_link' | 'api_key',
     public readonly id: string,
   ) {
     super('NOT_FOUND', `${entity} ${id} not found`)

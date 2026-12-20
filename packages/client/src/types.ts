@@ -65,6 +65,10 @@ export interface CancelExpectationBody {
   readonly reason: string
 }
 
+export interface ReverseAllocationBody {
+  readonly reason: string
+}
+
 export interface AmendExpectationBody {
   readonly reason: string
   readonly amount?: string
