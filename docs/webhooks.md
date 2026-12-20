@@ -171,3 +171,7 @@ filter by `--type`, and optionally run `--exec <cmd> -- <args...>` per event. Th
 event JSON on stdin and metadata in `NOSTRO_EVENT_ID`, `NOSTRO_EVENT_TYPE`, and `NOSTRO_EVENT_SEQ`;
 event data is never passed as argv. Cursor advancement is CAS-based and only happens on successful
 processing (exit 0 for `--exec`), so delivery is at-least-once. Consumers must dedupe on event `id`.
+
+### Allocation reversals
+
+The `allocation.reversed` event identifies the allocation by subject ID. Data contains the allocation with reversedAt and reversalReason, the updated expectation and the original movement. Follow movement.decided for changes in disposition.

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { NewMovement } from '../src/index.js'
 import { MemoryStore, Money, asset, doctor, postJournal, sweepExpectations } from '../src/index.js'
 
@@ -48,15 +48,40 @@ async function fixture() {
 }
 
 describe('sweepExpectations', () => {
+  it('reads no rows from the store when 10,000 invoices are all in the future', async () => {
+    const store = new MemoryStore()
+    await store.transaction(async tx => {
+      for (let i = 0; i < 10_000; i++) {
+        await tx.insertExpectation({
+          tenantId: T, reference: 'INV-' + i, account: ACCOUNT, amount: usdc('10'), expiresAt: FUTURE,
+        })
+      }
+    })
+    const list = vi.spyOn(store, 'listExpectations')
+    await sweepExpectations({ store, tenantId: T, asOf: AS_OF })
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(await list.mock.results[0]!.value).toEqual([])
+  }, 30000)
+
+  it('reports unexpected transaction failures separately from skips', async () => {
+    const { store, unpaid } = await fixture()
+    vi.spyOn(store, 'transaction').mockRejectedValueOnce(new Error('connection lost'))
+    const report = await sweepExpectations({ store, tenantId: T, asOf: AS_OF })
+    expect(report.errors).toEqual([{ expectationId: unpaid.id, message: 'connection lost' }])
+    expect(report.skipped).toBe(0)
+    expect(report.expired).toBe(1)
+  })
+
   it('raises one expiry for unpaid and part-paid expectations only, and is idempotent', async () => {
     const { store, unpaid, partPaid, settled, future, never } = await fixture()
 
     const first = await sweepExpectations({ store, tenantId: T, asOf: AS_OF })
-    expect(first).toEqual({ scanned: 2, expired: 2, skipped: 0 })
+    expect(first).toEqual({ scanned: 2, expired: 2, skipped: 0, errors: [] })
     const raised = await store.listExceptions({ tenantId: T, code: 'EXPECTATION_EXPIRED' })
     expect(raised.map((x) => x.expectationId).sort()).toEqual([unpaid.id, partPaid.id].sort())
     expect(raised.every((x) => x.status === 'open' && x.account === ACCOUNT)).toBe(true)
-    expect(raised.every((x) => x.amount!.toString() === '10.0000000')).toBe(true)
+    expect(raised.find(x => x.expectationId === partPaid.id)?.amount).toEqual(usdc('6'))
+    expect(raised.find(x => x.expectationId === unpaid.id)?.amount).toEqual(usdc('10'))
     for (const untouched of [settled, future, never]) {
       expect(await store.listExceptions({ tenantId: T, expectationId: untouched.id })).toEqual([])
     }
@@ -64,7 +89,7 @@ describe('sweepExpectations', () => {
     expect((await store.getExpectation(T, partPaid.id))!.status).toBe('partially_paid')
 
     const second = await sweepExpectations({ store, tenantId: T, asOf: AS_OF })
-    expect(second).toEqual({ scanned: 2, expired: 0, skipped: 2 })
+    expect(second).toEqual({ scanned: 2, expired: 0, skipped: 2, errors: [] })
     expect(await store.listExceptions({ tenantId: T, code: 'EXPECTATION_EXPIRED' })).toHaveLength(2)
   })
 
@@ -74,12 +99,12 @@ describe('sweepExpectations', () => {
     expect(await sweepExpectations({ store, tenantId: T, asOf: new Date(PAST.getTime() - 1) })).toEqual({
       scanned: 0,
       expired: 0,
-      skipped: 0,
+      skipped: 0, errors: [],
     })
     expect(await sweepExpectations({ store, tenantId: T, asOf: PAST, limit: 1 })).toEqual({
       scanned: 2,
       expired: 2,
-      skipped: 0,
+      skipped: 0, errors: [],
     })
     expect((await store.listExceptions({ tenantId: T, code: 'EXPECTATION_EXPIRED' })).map((x) => x.expectationId).sort()).toEqual(
       [unpaid.id, partPaid.id].sort(),

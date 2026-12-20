@@ -12,6 +12,7 @@ import {
   JOURNAL_ENTRY_KINDS,
   LINE_ROLES,
   MOVEMENT_KINDS,
+  sweepExpectations,
   Money,
   NATIVE,
   STORE_CONTRACT_VERSION,
@@ -219,6 +220,77 @@ describe('SqliteStore', () => {
   it('refuses an in-memory database, which a second connection could not share', () => {
     for (const filename of ['', ':memory:', 'file::memory:?cache=shared']) {
       expect(() => new SqliteStore({ filename })).toThrow(/needs a database file/)
+    }
+  })
+
+  it('retains existing allocations, positive amounts and unique live pairs across reversal migration', async () => {
+    const filename = freshFile()
+    const db = new Database(filename)
+    registerJournalFunctions(db)
+    for (const sql of MIGRATIONS.slice(0, -1)) db.exec(sql)
+    db.pragma('user_version = ' + (MIGRATIONS.length - 1))
+    db.exec(`
+      INSERT INTO movements (id, tenant_id, network, source, external_id, revision, account, direction, kind,
+        asset, decimals, amount, ledger, occurred_at, enrichment, disposition, created_at)
+      VALUES ('m', 't', 'testnet', 'horizon', 'e1', 1, 'G', 'credit', 'transfer', 'native', 7, '10', 1, 0, 'complete', 'allocated', 0);
+      INSERT INTO expectations (id, tenant_id, reference, account, direction, asset, decimals, amount, payers, status, metadata, created_at, updated_at)
+      VALUES ('e', 't', 'INV', 'G', 'credit', 'native', 7, '10', '[]', 'settled', '{}', 0, 0);
+      INSERT INTO allocations (id, tenant_id, movement_id, expectation_id, asset, decimals, amount, strategy, created_at)
+      VALUES ('original', 't', 'm', 'e', 'native', 7, '10', 'manual', 0);
+    `)
+    db.close()
+    const store = await freshStore(filename)
+    expect((await store.listAllocations({ tenantId: 't' }))[0]?.id).toBe('original')
+    await store.close()
+    const upgraded = new Database(filename)
+    registerJournalFunctions(upgraded)
+    try {
+      const insert = upgraded.prepare(`INSERT INTO allocations
+        (id, tenant_id, movement_id, expectation_id, asset, decimals, amount, strategy, created_at)
+        VALUES ('second', 't', 'm', 'e', 'native', 7, ?, 'manual', 1)`)
+      expect(() => insert.run('10')).toThrow(/UNIQUE/)
+      upgraded.exec("UPDATE allocations SET reversed_at = 1, reversal_reason = 'wrong' WHERE id = 'original'")
+      expect(() => insert.run('0')).toThrow(/CHECK/)
+      expect(() => insert.run('-1')).toThrow(/CHECK/)
+      expect(insert.run('10').changes).toBe(1)
+    } finally {
+      upgraded.close()
+    }
+  })
+
+  it('preserves dismissed expiries across the expiry index upgrade', async () => {
+    const filename = freshFile()
+    const db = new Database(filename)
+    registerJournalFunctions(db)
+    // Stop just before the expiry index upgrade; later migrations run on top of it too.
+    const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('CREATE INDEX expectations_expiry'))
+    for (const sql of MIGRATIONS.slice(0, upgrade)) db.exec(sql)
+    db.pragma('user_version = ' + upgrade)
+    // Today's insertExpectation writes the schedule columns a later migration adds; lend them for the seed.
+    db.exec('ALTER TABLE expectations ADD COLUMN schedule_id TEXT; ALTER TABLE expectations ADD COLUMN schedule_period TEXT')
+    db.close()
+    const old = new SqliteStore({ filename })
+    await old.transaction(async tx => {
+      const e = await tx.insertExpectation({
+        tenantId: 't', reference: 'EXP', account: 'G' + 'A'.repeat(55),
+        amount: Money.parse('10', NATIVE), expiresAt: new Date('2026-01-01'),
+      })
+      const x = await tx.openException({
+        tenantId: 't', code: 'EXPECTATION_EXPIRED', expectationId: e.id,
+        account: e.account, amount: e.amount, detail: 'expired', evidence: { status: 'open' },
+      })
+      await tx.resolveException('t', x.id, { status: 'dismissed', note: 'seen' })
+    })
+    await old.close()
+    const seeded = new Database(filename)
+    seeded.exec('ALTER TABLE expectations DROP COLUMN schedule_id; ALTER TABLE expectations DROP COLUMN schedule_period')
+    seeded.close()
+    const store = await freshStore(filename)
+    try {
+      const report = await sweepExpectations({ store, tenantId: 't', asOf: new Date('2026-02-01') })
+      expect(report).toMatchObject({ expired: 0, skipped: 1, errors: [] })
+    } finally {
+      await store.close()
     }
   })
 

@@ -76,6 +76,7 @@ const EVENT_TYPES = [
   'expectation.partially_paid',
   'expectation.settled',
   'expectation.cancelled',
+  'allocation.reversed',
   'expectation.amended',
   'exception.opened',
   'exception.resolved',
@@ -945,21 +946,115 @@ PRIMARY KEY (tenant_id, destination)
       WHEN nostro_event_prune_allowed() = 0 AND nostro_tenant_removal_allowed(OLD.tenant_id) = 0
       BEGIN SELECT RAISE(ABORT, 'the event log is append-only'); END;
   `,
+  // Tenant-scoped keyset pages must not scan other tenants' sequence rows.
   `
-    CREATE TABLE source_records (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      tenant_id TEXT NOT NULL, network TEXT NOT NULL,
-      kind TEXT NOT NULL CHECK (kind IN ('effect','operation','transaction')),
-      horizon_id TEXT NOT NULL, digest TEXT NOT NULL, json TEXT NOT NULL CHECK (json_valid(json)),
-      first_seen_at INTEGER NOT NULL,
-      UNIQUE (tenant_id, network, kind, horizon_id, digest)
+    CREATE INDEX IF NOT EXISTS movements_tenant_seq ON movements (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS expectations_tenant_seq ON expectations (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS exceptions_tenant_seq ON exceptions (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS journal_entries_tenant_seq ON journal_entries (tenant_id, seq);
+  `,
+  `
+    UPDATE exceptions SET evidence = json_set(evidence, '$.expiresAt',
+      (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', expires_at / 1000.0, 'unixepoch')
+       FROM expectations WHERE id = exceptions.expectation_id AND tenant_id = exceptions.tenant_id))
+      WHERE code = 'EXPECTATION_EXPIRED';
+    DROP INDEX exceptions_expiry_once;
+    CREATE UNIQUE INDEX exceptions_expiry_once ON exceptions (tenant_id, expectation_id)
+      WHERE code = 'EXPECTATION_EXPIRED' AND status = 'open';
+    CREATE INDEX expectations_expiry ON expectations (tenant_id, status, expires_at);
+  `,
+  `
+    ALTER TABLE expectations ADD COLUMN schedule_id TEXT;
+    ALTER TABLE expectations ADD COLUMN schedule_period TEXT;
+    ALTER TABLE schedules ADD COLUMN due_after_days INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE schedules ADD COLUMN expires_after_days INTEGER;
+    ALTER TABLE schedules ADD COLUMN generated_through INTEGER;
+    UPDATE expectations SET schedule_id = json_extract(metadata, '$.scheduleId'), schedule_period = json_extract(metadata, '$.schedulePeriod');
+  `,
+  `
+    ALTER TABLE allocations RENAME TO old_allocations;
+    CREATE TABLE allocations (
+      seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+      id             TEXT NOT NULL UNIQUE,
+      tenant_id      TEXT NOT NULL,
+      movement_id    TEXT NOT NULL REFERENCES movements (id),
+      expectation_id TEXT NOT NULL REFERENCES expectations (id),
+      asset          TEXT NOT NULL,
+      decimals       INTEGER NOT NULL,
+      amount         TEXT NOT NULL ${positive('amount')},
+      strategy       TEXT NOT NULL,
+      score          REAL CHECK (score BETWEEN 0 AND 1),
+      created_at     INTEGER NOT NULL,
+      decision       TEXT CHECK (decision IS NULL OR json_valid(decision)),
+      reversed_at    INTEGER,
+      reversal_reason TEXT,
+      CHECK ((reversed_at IS NULL) = (reversal_reason IS NULL))
     );
-    CREATE TABLE movement_source_records (
-      movement_id TEXT NOT NULL REFERENCES movements(id),
-      source_record_id INTEGER NOT NULL REFERENCES source_records(id),
-      PRIMARY KEY (movement_id, source_record_id)
+    INSERT INTO allocations (seq, id, tenant_id, movement_id, expectation_id, asset, decimals, amount, strategy, score, created_at, decision)
+      SELECT seq, id, tenant_id, movement_id, expectation_id, asset, decimals, amount, strategy, score, created_at, decision FROM old_allocations;
+    DROP TABLE old_allocations;
+    CREATE INDEX allocations_expectation ON allocations (expectation_id);
+    CREATE UNIQUE INDEX allocations_unique ON allocations (movement_id, expectation_id) WHERE reversed_at IS NULL;
+    CREATE TABLE events_new (
+      seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+      id         TEXT NOT NULL UNIQUE,
+      tenant_id  TEXT NOT NULL,
+      type       TEXT NOT NULL CHECK (type IN (${list(EVENT_TYPES)})),
+      subject_id TEXT NOT NULL,
+      payload    TEXT NOT NULL CHECK (json_valid(payload)),
+      created_at INTEGER NOT NULL
     );
-    CREATE INDEX movement_source_records_record ON movement_source_records(source_record_id);
+    INSERT INTO events_new (seq, id, tenant_id, type, subject_id, payload, created_at)
+      SELECT seq, id, tenant_id, type, subject_id, payload, created_at FROM events;
+    DROP TABLE events;
+    ALTER TABLE events_new RENAME TO events;
+    CREATE INDEX events_tenant ON events (tenant_id, seq);
+    CREATE TRIGGER events_no_update BEFORE UPDATE ON events
+      BEGIN SELECT RAISE(ABORT, 'the event log is append-only'); END;
+    CREATE TRIGGER events_no_delete BEFORE DELETE ON events
+      WHEN nostro_event_prune_allowed() = 0 AND nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'the event log is append-only'); END;
+    INSERT INTO sqlite_sequence (name, seq)
+      SELECT 'events', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'events');
+    UPDATE sqlite_sequence
+       SET seq = max(seq, (SELECT coalesce(max(pruned_through), 0) FROM event_prune_state))
+     WHERE name = 'events';
+  `,
+  // Query indexes for movements (asset, seq) and expectations (due_at), plus append-only api_writes audit table.
+  `
+    CREATE INDEX movements_tenant_asset_seq ON movements (tenant_id, asset, seq);
+    CREATE INDEX expectations_tenant_due_at ON expectations (tenant_id, due_at);
+
+    CREATE TABLE api_writes (
+      seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_id   TEXT NOT NULL,
+      phase        TEXT NOT NULL CHECK (phase IN ('started', 'finished')),
+      tenant_id    TEXT NOT NULL,
+      occurred_at  INTEGER NOT NULL,
+      key_id       TEXT NOT NULL,
+      key_label    TEXT,
+      method       TEXT NOT NULL CHECK (method IN ('POST', 'DELETE')),
+      operation_id TEXT NOT NULL,
+      subject_id   TEXT,
+      body_sha256  TEXT,
+      status_code  INTEGER,
+      problem_code TEXT
+    );
+    CREATE INDEX api_writes_tenant_seq ON api_writes (tenant_id, seq);
+    CREATE INDEX api_writes_tenant_request ON api_writes (tenant_id, request_id);
+    CREATE INDEX api_writes_tenant_key ON api_writes (tenant_id, key_id, seq);
+    CREATE INDEX api_writes_tenant_subject ON api_writes (tenant_id, subject_id, seq);
+    CREATE INDEX api_writes_tenant_operation ON api_writes (tenant_id, operation_id, seq);
+    CREATE TRIGGER api_writes_no_update BEFORE UPDATE ON api_writes
+      BEGIN SELECT RAISE(ABORT, 'api_writes is append-only'); END;
+    CREATE TRIGGER api_writes_no_delete BEFORE DELETE ON api_writes
+      WHEN nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'api_writes is append-only'); END;
+  `,
+  // A period close records the blockers it accepted and why (issue #220).
+  `
+    ALTER TABLE journal_period_actions ADD COLUMN accepted_open TEXT;
+    ALTER TABLE journal_period_actions ADD COLUMN blocker_counts TEXT;
   `,
 ]
 

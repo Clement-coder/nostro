@@ -14,7 +14,7 @@
  * form; the two compare equal through the SAC equality helpers below.
  */
 
-/** Canonical asset identifier: `native`, `CODE:ISSUER`, or `contract:C...`. */
+/** Canonical asset identifier: `native`, `CODE:ISSUER`, `contract:C...`, or `pool:<id>`. */
 export type AssetId = string & { readonly __brand: "AssetId" };
 
 /** The native asset (XLM). */
@@ -29,6 +29,17 @@ const CONTRACT_RE = /^C[A-Z2-7]{55}$/;
 
 /** Prefix used in the canonical string form for contract tokens. */
 const CONTRACT_PREFIX = "contract:";
+const POOL_PREFIX = "pool:";
+const POOL_RE = /^[0-9a-f]{64}$/;
+
+/** Build the seven decimal pool share asset for a Stellar liquidity pool. */
+export function poolAsset(poolId: string): AssetId {
+  if (!POOL_RE.test(poolId)) throw new InvalidAssetError(`Invalid liquidity pool id ${JSON.stringify(poolId)}: expected 64 lowercase hex digits.`);
+  return `${POOL_PREFIX}${poolId}` as AssetId;
+}
+
+export function isPoolAsset(id: AssetId): boolean { return id.startsWith(POOL_PREFIX); }
+export function poolIdOf(id: AssetId): string | null { return isPoolAsset(id) ? id.slice(POOL_PREFIX.length) : null; }
 
 export class InvalidAssetError extends Error {
   public readonly code = "INVALID_ASSET";
@@ -86,10 +97,11 @@ export function parseAsset(id: string): AssetId {
   if (id.startsWith(CONTRACT_PREFIX)) {
     return contractAsset(id.slice(CONTRACT_PREFIX.length));
   }
+  if (id.startsWith(POOL_PREFIX)) return poolAsset(id.slice(POOL_PREFIX.length));
   const idx = id.indexOf(":");
   if (idx === -1) {
     throw new InvalidAssetError(
-      `Invalid asset id ${JSON.stringify(id)}: expected "native", "CODE:ISSUER", or "contract:C...".`,
+      `Invalid asset id ${JSON.stringify(id)}: expected "native", "CODE:ISSUER", "contract:C...", or "pool:<64 lowercase hex>".`,
     );
   }
   return asset(id.slice(0, idx), id.slice(idx + 1));
@@ -102,7 +114,7 @@ export function isNative(id: AssetId): boolean {
 /** The issuer of a non-native classic asset, or `null` for native and contract tokens. */
 export function issuerOf(id: AssetId): string | null {
   if (id === NATIVE) return null;
-  if (isContractAsset(id)) return null;
+  if (isContractAsset(id) || isPoolAsset(id)) return null;
   return id.slice(id.indexOf(":") + 1);
 }
 
@@ -121,6 +133,6 @@ export function issuerOf(id: AssetId): string | null {
 export function isSameCodeDifferentIssuer(a: AssetId, b: AssetId): boolean {
   if (a === b) return false;
   if (a === NATIVE || b === NATIVE) return false;
-  if (isContractAsset(a) || isContractAsset(b)) return false;
+  if (isContractAsset(a) || isContractAsset(b) || isPoolAsset(a) || isPoolAsset(b)) return false;
   return a.slice(0, a.indexOf(":")) === b.slice(0, b.indexOf(":"));
 }

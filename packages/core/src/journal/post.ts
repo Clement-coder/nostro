@@ -16,6 +16,7 @@ import type { Store, StoreTx } from '../store/index.js'
 import { NotFoundError } from '../store/index.js'
 import type { PostingPlanOptions } from './lines.js'
 import { planPosting } from './lines.js'
+import { isPoolAsset } from '../money/index.js'
 
 export type PostOptions = PostingPlanOptions
 
@@ -28,6 +29,8 @@ export async function postMovement(
   const period = await tx.lockJournalPeriod(tenantId)
   const movement = await tx.getMovement(tenantId, movementId)
   if (movement === null) throw new NotFoundError('movement', movementId)
+  const operationMovements = movement.operationId === null ? [movement] : await tx.listMovements({ tenantId, account: movement.account })
+  const poolOperation = operationMovements.some(m => m.network === movement.network && m.operationId === movement.operationId && isPoolAsset(m.amount.asset))
   const plan = planPosting(
     movement,
     await tx.listAllocations({ tenantId, movementId }),
@@ -35,6 +38,7 @@ export async function postMovement(
     await tx.listJournalEntries({ tenantId, movementId }),
     {
       ...options,
+      poolOperation,
       refunds: await tx.listRefundLinks({ tenantId, movementIds: [movementId] }),
       transfers: await tx.listInternalTransferLinks({ tenantId, movementIds: [movementId] }),
     },

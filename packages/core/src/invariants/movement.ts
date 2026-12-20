@@ -10,6 +10,7 @@
  */
 import type { Allocation, ExceptionRecord, InternalTransferLink, JournalEntry, Movement } from '../model/index.js'
 import { planPosting } from '../journal/index.js'
+import { isPoolAsset } from '../money/index.js'
 import type { RefundLink, ConstraintName } from '../store/index.js'
 import { refundCoverage, ConstraintError, checkDisposition, checkJournalEntry, sumAmounts } from '../store/index.js'
 import type { Finding, FindingCode, Invariant, Severity } from './types.js'
@@ -22,6 +23,7 @@ export interface MovementRecords {
   readonly entries: readonly JournalEntry[]
   readonly refunds?: readonly RefundLink[]
   readonly transfers?: readonly InternalTransferLink[]
+  readonly poolOperation?: boolean
 }
 
 const JOURNAL_CODES: Partial<Record<ConstraintName, FindingCode>> = {
@@ -31,7 +33,7 @@ const JOURNAL_CODES: Partial<Record<ConstraintName, FindingCode>> = {
   journal_cash_mismatch: 'journal_cash_mismatch',
 }
 
-export function checkMovement({ movement, allocations, exceptions, entries, refunds = [], transfers = [] }: MovementRecords): Finding[] {
+export function checkMovement({ movement, allocations, exceptions, entries, refunds = [], transfers = [], poolOperation = isPoolAsset(movement.amount.asset) }: MovementRecords): Finding[] {
   const findings: Finding[] = []
   const add = (invariant: Invariant, severity: Severity, code: FindingCode, detail: string, entryId: string | null = null) =>
     findings.push({
@@ -86,7 +88,7 @@ export function checkMovement({ movement, allocations, exceptions, entries, refu
   }
   if (findings.length > 0) return findings
 
-  if (planPosting(movement, allocations, exceptions, entries, { refunds, transfers }) !== null) {
+  if (planPosting(movement, allocations, exceptions, entries, { refunds, transfers, poolOperation }) !== null) {
     add(
       'I3',
       'warning',

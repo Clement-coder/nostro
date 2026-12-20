@@ -1,5 +1,5 @@
 /**
- * Aging report for open expectations and unapplied/unexplained money (Issue #58).
+ * Aging report for open expectations and unapplied/unexplained money (Issue #58, #219).
  *
  * All amounts are exact Money, never floats.
  *
@@ -9,6 +9,11 @@
  * Credit expectations (receivables) and debit expectations (payouts) are reported separately.
  *
  * As of a past date:
+ * Each expectation's terms (amount, dueAt, status) are reconstructed from the
+ * `expectation.amended` and `expectation.cancelled` events that existed at `asOf`.
+ * If the event log has been pruned past the point needed to reconstruct state, the
+ * function throws `AgingHistoryPrunedError` naming the earliest safe `asOf`.
+ *
  * Only expectations and allocations created on or before `asOf` are included.
  *
  * ## Unexplained money
@@ -18,11 +23,37 @@
  * The report's unexplained totals equal the matching journal balances.
  */
 import type { Allocation, Expectation, JournalEntry } from '../model/index.js'
+import { expectationFromJson } from '../model/index.js'
+import type { ExpectationJson } from '../model/index.js'
 import type { AssetId } from '../money/index.js'
 import { Money } from '../money/index.js'
 import type { Store } from '../store/index.js'
 
 export const DEFAULT_AGING_BUCKETS = [30, 60, 90] as const
+
+/**
+ * Thrown when the event log has been pruned past the point needed to
+ * reconstruct expectation state for the requested `asOf`.
+ *
+ * `earliestSafeAsOf` is the earliest date that can be safely requested
+ * (one millisecond after the pruned-through event's `createdAt`), or `null`
+ * when it cannot be determined precisely.
+ */
+export class AgingHistoryPrunedError extends Error {
+  constructor(
+    readonly tenantId: string,
+    readonly requestedAsOf: Date,
+    readonly prunedThrough: number,
+    readonly earliestSafeAsOf: Date | null,
+  ) {
+    super(
+      `aging: event history before seq ${prunedThrough} has been pruned; ` +
+        `cannot reconstruct expectation state as of ${requestedAsOf.toISOString()}` +
+        (earliestSafeAsOf !== null ? `; earliest safe asOf is ${earliestSafeAsOf.toISOString()}` : ''),
+    )
+    this.name = 'AgingHistoryPrunedError'
+  }
+}
 
 export interface AgingBucketSummary {
   readonly bucket: string
@@ -111,6 +142,137 @@ export function bucketNameForDays(days: number, buckets: readonly number[]): str
   return `>${buckets[buckets.length - 1]}`
 }
 
+/**
+ * Reconstruct the state of each expectation as it was at `asOf` by replaying
+ * `expectation.amended` and `expectation.cancelled` events up to that date.
+ *
+ * Returns a map from expectationId → Expectation (with historical terms), or
+ * null for expectations that were cancelled at `asOf`.
+ *
+ * Throws `AgingHistoryPrunedError` when the event log has been pruned past the
+ * point needed to reconstruct state for any of the given expectations.
+ */
+async function reconstructExpectationsAt(
+  store: Store,
+  tenantId: string,
+  expectations: readonly Expectation[],
+  asOf: Date,
+): Promise<Map<string, Expectation | null>> {
+  if (expectations.length === 0) return new Map()
+
+  const expectationIds = new Set(expectations.map((e) => e.id))
+
+  // Check whether the event log has been pruned past what we need.
+  // We need events from before the first expectation's createdAt — if the log
+  // was pruned past that point we cannot reliably replay.
+  const prunedThrough = await store.getEventsPrunedThrough(tenantId)
+  let prunedCutoff: Date | null = null
+
+  if (prunedThrough > 0) {
+    // Find the earliest expectation we need to reconstruct
+    const earliestCreatedAt = expectations.reduce<Date>(
+      (min, e) => (e.createdAt < min ? e.createdAt : min),
+      expectations[0]!.createdAt,
+    )
+
+    // If events before this expectation's creation were pruned we cannot
+    // reliably say "it had no amendments before asOf".
+    // We check by fetching the first retained event and comparing. The first
+    // retained event is the one after the pruned-through sequence.
+    const firstRetained = await store.listEvents({ tenantId, afterSeq: prunedThrough, limit: 1 })
+    prunedCutoff = firstRetained.length > 0 ? firstRetained[0]!.createdAt : null
+
+    // The report only needs history when it reaches back before the retained
+    // log starts; a report at or after that point can be rebuilt from the
+    // retained events plus the current records.
+    if (prunedCutoff !== null && asOf.getTime() < prunedCutoff.getTime() && prunedCutoff > earliestCreatedAt) {
+      // Some amendments before prunedCutoff may be missing.
+      throw new AgingHistoryPrunedError(tenantId, asOf, prunedThrough, prunedCutoff)
+    }
+  }
+
+  // Collect the creation, amendment and cancellation events for these
+  // expectations up to asOf. Creation events carry the terms the invoice was
+  // recorded with, so a report before the first amendment sees those, not the
+  // current record.
+  const PAGE = 500
+  const amendEvents = new Map<string, Array<{ createdAt: Date; payload: { expectation: ExpectationJson; previous: ExpectationJson } }>>()
+  const createdEvents = new Map<string, { createdAt: Date; payload: ExpectationJson }>()
+  const cancelledAt = new Map<string, Date>() // expectationId → cancelledAt
+
+  let afterSeq: number | undefined
+  for (;;) {
+    const page = await store.listEvents({
+      tenantId,
+      ...(afterSeq !== undefined ? { afterSeq } : {}),
+      limit: PAGE,
+    })
+    for (const ev of page) {
+      if (!expectationIds.has(ev.subjectId)) continue
+      if (ev.createdAt > asOf) continue
+
+      if (ev.type === 'expectation.created') {
+        const data = ev.payload as unknown as { expectation: ExpectationJson }
+        const prior = createdEvents.get(ev.subjectId)
+        if (prior === undefined || ev.createdAt < prior.createdAt) {
+          createdEvents.set(ev.subjectId, { createdAt: ev.createdAt, payload: data.expectation })
+        }
+      } else if (ev.type === 'expectation.amended') {
+        const data = ev.payload as unknown as { expectation: ExpectationJson; previous: ExpectationJson }
+        const list = amendEvents.get(ev.subjectId) ?? []
+        list.push({ createdAt: ev.createdAt, payload: data })
+        amendEvents.set(ev.subjectId, list)
+      } else if (ev.type === 'expectation.cancelled') {
+        // Record earliest cancellation at or before asOf
+        const existing = cancelledAt.get(ev.subjectId)
+        if (existing === undefined || ev.createdAt < existing) {
+          cancelledAt.set(ev.subjectId, ev.createdAt)
+        }
+      }
+    }
+    if (page.length < PAGE) break
+    afterSeq = page[page.length - 1]!.seq
+  }
+
+  const result = new Map<string, Expectation | null>()
+
+  for (const exp of expectations) {
+    // If cancelled at or before asOf, exclude it
+    if (cancelledAt.has(exp.id)) {
+      result.set(exp.id, null)
+      continue
+    }
+
+    const amendments = amendEvents.get(exp.id)
+    if (amendments !== undefined && amendments.length > 0) {
+      // The last amendment at or before asOf carries the state after it,
+      // which is the state the invoice carried on that day.
+      amendments.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      const lastAmendment = amendments[amendments.length - 1]!
+      result.set(exp.id, expectationFromJson(lastAmendment.payload.expectation, tenantId))
+      continue
+    }
+
+    // No amendment before asOf: the creation event holds the original terms.
+    const created = createdEvents.get(exp.id)
+    if (created !== undefined) {
+      result.set(exp.id, expectationFromJson(created.payload, tenantId))
+      continue
+    }
+
+    // No creation event either. The current record is only safe when nothing
+    // touched it after asOf; otherwise the log was pruned and guessing is
+    // exactly what this report must not do.
+    if (exp.updatedAt.getTime() <= asOf.getTime()) {
+      result.set(exp.id, exp)
+      continue
+    }
+    throw new AgingHistoryPrunedError(tenantId, asOf, prunedThrough, prunedCutoff)
+  }
+
+  return result
+}
+
 export async function agingReport(options: AgingReportOptions): Promise<AgingReport> {
   const { store, tenantId, entityId } = options
   const asOf = options.asOf ?? new Date()
@@ -121,7 +283,7 @@ export async function agingReport(options: AgingReportOptions): Promise<AgingRep
 
   const PAGE = 500
 
-  // 1. Scan expectations
+  // 1. Scan expectations created at or before asOf
   const expectations: Expectation[] = []
   let afterSeqExp: number | undefined
   for (;;) {
@@ -138,7 +300,10 @@ export async function agingReport(options: AgingReportOptions): Promise<AgingRep
     afterSeqExp = page[page.length - 1]!.seq
   }
 
-  // 2. Scan allocations
+  // 2. Reconstruct historical terms for each expectation at asOf
+  const historicalExpectations = await reconstructExpectationsAt(store, tenantId, expectations, asOf)
+
+  // 3. Scan allocations
   const allocationsByExpectation = new Map<string, Allocation[]>()
   for (const exp of expectations) {
     const allocs = await store.listAllocations({ tenantId, expectationId: exp.id })
@@ -152,49 +317,53 @@ export async function agingReport(options: AgingReportOptions): Promise<AgingRep
   const payableItems: ExpectationAgingItem[] = []
 
   for (const exp of expectations) {
-    // If cancelled before or at asOf, skip
-    if (exp.status === 'cancelled' && exp.updatedAt <= asOf) {
+    // Use the historically reconstructed version (null = cancelled before asOf)
+    const historical = historicalExpectations.get(exp.id)
+    if (historical === null || historical === undefined) continue
+
+    // If status at asOf was cancelled (via current status and updatedAt), skip
+    if (historical.status === 'cancelled' && historical.updatedAt <= asOf) {
       continue
     }
 
     const allocs = allocationsByExpectation.get(exp.id) ?? []
     let allocatedRaw = 0n
     for (const a of allocs) allocatedRaw += a.amount.raw
-    const remainingRaw = exp.amount.raw - allocatedRaw
+    const remainingRaw = historical.amount.raw - allocatedRaw
     if (remainingRaw <= 0n) continue
 
-    const remainingAmount = Money.fromRaw(remainingRaw, exp.amount.asset, exp.amount.decimals)
+    const remainingAmount = Money.fromRaw(remainingRaw, historical.amount.asset, historical.amount.decimals)
 
     let daysPastDue: number | null = null
     let bName: string
-    if (exp.dueAt === null) {
+    if (historical.dueAt === null) {
       bName = 'no_due_date'
     } else {
-      daysPastDue = Math.floor((asOf.getTime() - exp.dueAt.getTime()) / MS_PER_DAY)
+      daysPastDue = Math.floor((asOf.getTime() - historical.dueAt.getTime()) / MS_PER_DAY)
       bName = bucketNameForDays(daysPastDue, buckets)
     }
 
     const item: ExpectationAgingItem = Object.freeze({
       expectationId: exp.id,
-      reference: exp.reference,
-      account: exp.account,
-      direction: exp.direction,
-      asset: exp.amount.asset,
-      originalAmount: exp.amount,
+      reference: historical.reference,
+      account: historical.account,
+      direction: historical.direction,
+      asset: historical.amount.asset,
+      originalAmount: historical.amount,
       remainingAmount,
-      dueAt: exp.dueAt,
+      dueAt: historical.dueAt,
       daysPastDue,
       bucket: bName,
     })
 
-    if (exp.direction === 'credit') {
+    if (historical.direction === 'credit') {
       receivableItems.push(item)
     } else {
       payableItems.push(item)
     }
   }
 
-  // 3. Scan unexplained money from journal entries effective on or before asOf
+  // 4. Scan unexplained money from journal entries effective on or before asOf
   let afterSeqJrn: number | undefined
   const entries: JournalEntry[] = []
   for (;;) {

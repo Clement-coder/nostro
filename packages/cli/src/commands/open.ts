@@ -11,8 +11,8 @@ export const open: Command = {
   usage: '--account <G...> [--network <name>] [--note <text>] [options]',
   help: `Reads the account's balances from Horizon and posts the opening entry, then seeds both
 Horizon cursors after that ledger so sync starts from there instead of inventing history. The
-account must have no movements recorded yet. Pool shares are refused rather than silently
-dropped. A native XLM balance must be present.
+account must have no movements recorded yet. Pool shares are included as seven-decimal assets.
+A native XLM balance must be present.
 
 Options:
   --note <text>       Description for the opening journal entry
@@ -31,9 +31,6 @@ ${COMMON_HELP}`,
     const snapshot = await new HorizonBalanceSource({ client, network: net.name }).snapshot(account)
     if (snapshot.ledger === null || snapshot.balances.length === 0) {
       throw new UsageError(`${account} has no on-chain balances to open from.`)
-    }
-    if (snapshot.poolShares !== undefined && snapshot.poolShares.length > 0) {
-      throw new UsageError(`${account} holds liquidity pool shares, which nostro cannot open from.`)
     }
     if (!snapshot.balances.some((b) => b.amount.asset === NATIVE)) {
       throw new UsageError(`${account} has no native XLM balance in Horizon's response; refusing an incomplete snapshot.`)

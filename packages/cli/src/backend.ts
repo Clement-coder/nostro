@@ -14,12 +14,15 @@ import type {
 } from '@nostro-labs/nostro'
 import {
   ConstraintError,
+  Money,
+  NATIVE,
   NotFoundError,
   PrecisionError,
   ValidationError,
   decideException,
   decideExceptions,
   journalCsvRows,
+  parseAsset,
 } from '@nostro-labs/nostro'
 import type { MigratableStore, Store } from '@nostro-labs/nostro'
 import type { CreateExpectationBody } from '@nostro-labs/client'
@@ -42,8 +45,19 @@ export interface ExpectationFilter {
   readonly tenantId: string
   readonly limit: number
   readonly afterSeq?: number
+  readonly order?: 'asc' | 'desc'
   readonly status?: readonly string[]
   readonly account?: string
+  readonly asset?: string
+  readonly direction?: 'credit' | 'debit'
+  readonly amount?: string
+  readonly minAmount?: string
+  readonly maxAmount?: string
+  readonly decimals?: number
+  readonly dueFrom?: Date
+  readonly dueTo?: Date
+  readonly overdue?: boolean
+  readonly referencePrefix?: string
 }
 
 export interface ExceptionFilter {
@@ -85,7 +99,7 @@ export interface Backend {
 }
 
 /** Commands that can run against the API. Everything else needs the database. */
-export const REMOTE_COMMANDS = new Set(['expectations', 'expect', 'exceptions', 'resolve', 'export'])
+export const REMOTE_COMMANDS = new Set(['expectations', 'expect', 'exceptions', 'resolve', 'export', 'audit'])
 
 const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\]|::1)$/i
 
@@ -137,12 +151,27 @@ class LocalBackend implements Backend {
   constructor(private readonly store: MigratableStore) {}
 
   listExpectations(filter: ExpectationFilter): Promise<readonly Expectation[]> {
+    const assetId = filter.asset === undefined ? undefined : (filter.asset === 'native' ? NATIVE : parseAsset(filter.asset))
+    const parseMoney = (v: string | undefined) => (v === undefined ? undefined : Money.parse(v, assetId!, filter.decimals))
+    const amount = parseMoney(filter.amount)
+    const minAmount = parseMoney(filter.minAmount)
+    const maxAmount = parseMoney(filter.maxAmount)
     return this.store.listExpectations({
       tenantId: filter.tenantId,
       limit: filter.limit,
       ...(filter.afterSeq === undefined ? {} : { afterSeq: filter.afterSeq }),
+      ...(filter.order === undefined ? {} : { order: filter.order }),
       ...(filter.status === undefined ? {} : { status: filter.status as never }),
       ...(filter.account === undefined ? {} : { account: filter.account }),
+      ...(assetId === undefined ? {} : { asset: assetId }),
+      ...(filter.direction === undefined ? {} : { direction: filter.direction }),
+      ...(amount === undefined ? {} : { amount }),
+      ...(minAmount === undefined ? {} : { minAmount }),
+      ...(maxAmount === undefined ? {} : { maxAmount }),
+      ...(filter.dueFrom === undefined ? {} : { dueFrom: filter.dueFrom }),
+      ...(filter.dueTo === undefined ? {} : { dueTo: filter.dueTo }),
+      ...(filter.overdue === true ? { overdueBefore: new Date() } : {}),
+      ...(filter.referencePrefix === undefined ? {} : { referencePrefix: filter.referencePrefix }),
     })
   }
 
@@ -240,13 +269,25 @@ class ApiBackend implements Backend {
   }
 
   async listExpectations(filter: ExpectationFilter): Promise<readonly Expectation[]> {
-    const first = await this.client.listExpectations({
+    const query = {
       limit: filter.limit,
       ...(filter.afterSeq === undefined ? {} : { after: filter.afterSeq }),
+      ...(filter.order === undefined ? {} : { order: filter.order }),
       ...(filter.status === undefined ? {} : { status: filter.status.join(',') }),
       ...(filter.account === undefined ? {} : { account: filter.account }),
-    }).page()
-    const rows = await this.collect(first, filter.limit, (after) => this.client.listExpectations({ limit: filter.limit, after }).page())
+      ...(filter.asset === undefined ? {} : { asset: filter.asset }),
+      ...(filter.direction === undefined ? {} : { direction: filter.direction }),
+      ...(filter.amount === undefined ? {} : { amount: filter.amount }),
+      ...(filter.minAmount === undefined ? {} : { minAmount: filter.minAmount }),
+      ...(filter.maxAmount === undefined ? {} : { maxAmount: filter.maxAmount }),
+      ...(filter.decimals === undefined ? {} : { decimals: filter.decimals }),
+      ...(filter.dueFrom === undefined ? {} : { dueFrom: filter.dueFrom.toISOString() }),
+      ...(filter.dueTo === undefined ? {} : { dueTo: filter.dueTo.toISOString() }),
+      ...(filter.overdue === true ? { overdue: 'true' as const } : {}),
+      ...(filter.referencePrefix === undefined ? {} : { referencePrefix: filter.referencePrefix }),
+    }
+    const first = await this.client.listExpectations(query).page()
+    const rows = await this.collect(first, filter.limit, (after) => this.client.listExpectations({ ...query, after }).page())
     return rows.map((e) => expectationFromJson(e))
   }
 

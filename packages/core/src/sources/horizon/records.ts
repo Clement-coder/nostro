@@ -8,7 +8,7 @@
  */
 
 export interface HorizonAssetAmount {
-  /** Canonical form: `native` or `CODE:ISSUER`. */
+  /** Canonical form supported by parseAsset(). */
   readonly asset: string
   readonly amount: string
 }
@@ -46,6 +46,11 @@ export interface HorizonEffect {
   // liquidity_pool_deposited / liquidity_pool_withdrew
   readonly reserves_deposited?: readonly HorizonAssetAmount[]
   readonly reserves_received?: readonly HorizonAssetAmount[]
+  readonly liquidity_pool_id?: string
+  readonly shares_received?: string
+  readonly shares_redeemed?: string
+  readonly shares_revoked?: string
+  readonly liquidity_pool?: { readonly id: string }
 }
 
 export interface HorizonTransaction {

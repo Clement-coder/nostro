@@ -19,6 +19,7 @@ import {
   loadTenant,
   postJournal,
   reconcile,
+  generateExpectations,
   rewindConsumer,
 } from '@nostro-labs/nostro'
 import type { ConformanceOptions } from './contract.js'
@@ -163,6 +164,22 @@ export function describeDumpLoadConformance(
       await deliverWebhooks({ store, tenantId: T, url: 'https://hooks.example/wh', secret: SECRET, fetch })
       return delivered
     }
+
+    it('preserves generated periods and schedule offsets on restore', async () => {
+      const sc = await src.transaction(tx => tx.insertSchedule({
+        tenantId: T, account: ACCOUNT, referencePattern: 'SUB-{period}', amount: usdc('10'),
+        cadence: { type: 'daily' }, startAt: AT, dueAfterDays: 2, expiresAfterDays: 7,
+      }))
+      await generateExpectations({ store: src, tenantId: T, until: AT })
+      const dst = await open()
+      await loadTenant({ store: dst, source: await collect(dumpTenant({ store: src, tenantId: T })) })
+      const restored = await dst.getSchedule(T, sc.id)
+      expect(restored?.generatedThrough).toBeInstanceOf(Date)
+      expect(restored).toEqual(await src.getSchedule(T, sc.id))
+      const [invoice] = await dst.listExpectations({ tenantId: T })
+      expect(invoice?.scheduleId).toBe(sc.id)
+      expect(invoice?.schedulePeriod).toBe(AT.toISOString().slice(0, 10))
+    })
 
     it('loads a dump into an empty store so that it dumps the same books again', async () => {
       const delivered = await populate(src)

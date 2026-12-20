@@ -124,6 +124,8 @@ ${COMMON_HELP}`,
           c.ledger === null ? '' : String(c.ledger),
           c.status === 'issuer'
             ? 'issuer: not attested'
+            : c.status === 'not_attested'
+              ? `not attested: ${c.reason ?? 'legacy pool shares'}`
             : c.status === 'supply_match'
               ? 'supply match'
               : c.status === 'supply_mismatch'

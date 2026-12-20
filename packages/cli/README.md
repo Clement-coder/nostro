@@ -62,6 +62,30 @@ refuses `--from` and `--to`; its format and `--entity` are fixed by its first ba
 writes a batch again, and exits 1 if it no longer matches the checksum first recorded. Details in
 [docs/journal.md](../../docs/journal.md#export).
 
+### Accounting reports
+
+```sh
+nostro report trial-balance [--as-of <date>] [--entity <id>] [--consolidated]
+nostro report balance-sheet [--as-of <date>] [--entity <id>] [--consolidated]
+nostro report ledger --account <code> --asset <id> [--from <date>] [--to <date>]
+nostro report income [--from <date>] [--to <date>] [--entity <id>]
+nostro report aging [--as-of <date>] [--buckets 30,60,90]
+nostro report intercompany [--as-of <date>]
+nostro report gains --asset <id> [--from <date>] [--to <date>] [--method fifo]
+```
+
+`report intercompany` prints one row per pair of entities and per asset: what the first paid the
+second, what came back, the net, and who owes it. Entity `none` is a normal row; it holds wallets
+that were never assigned an entity. Each pair's two sides must agree: when one leg is missing
+(typically its period was closed, so it posts later) or the amounts differ, the row is marked and
+the command exits 1, so cron and CI notice a one-sided figure instead of trusting it. `--as-of`
+limits the report to legs effective before that instant.
+
+`--consolidated` (trial-balance and balance-sheet) removes the `due_to` and `due_from` amounts that
+match between the tenant's entities, prints what was removed, and keeps anything unmatched visible,
+so the group's books balance without owing itself anything. It is a usage error together with
+`--entity`. All report output is exact: amounts are decimal strings in `--json`.
+
 ### Record CSV exports
 
 Bare `nostro export` still writes the journal. Pass a record type to export the underlying records:
