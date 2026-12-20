@@ -1,0 +1,28 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "events": [
+      {
+        "type": "contract",
+        "ledger": 6238941,
+        "ledgerClosedAt": "2026-12-14T03:19:17Z",
+        "contractId": "CCIF5R6I42KCHGUS3RCJASXSVSZIWVVMDJ7QWF7FF4LGDOEIIWXWKYXV",
+        "id": "0026796047556747264-0000000000",
+        "operationIndex": 0,
+        "transactionIndex": 18,
+        "txHash": "7ea508bc492c9bdde50c2a95d1dda9e235a5520f78957d38e50da1c9035e5cb9",
+        "topic": [
+          "AAAADwAAAAhjbGF3YmFjaw==",
+          "AAAAEgAAAAAAAAAAiHKHy5mK62rrS6zcXVyAJIhagQIUOtRoWfhKdcl+Jqw="
+        ],
+        "value": "AAAACgAAAAAAAAAAAAAAAAX14QA="
+      }
+    ],
+    "cursor": "0026796047556747264-0000000000",
+    "latestLedger": 6310704,
+    "oldestLedger": 6189745,
+    "latestLedgerCloseTime": "1797577175",
+    "oldestLedgerCloseTime": "1796972376"
+  }
+}

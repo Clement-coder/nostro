@@ -1,4 +1,6 @@
 export { StellarRpcClient, StellarRpcError } from './client.js'
-export type { GetEventsFilter, GetEventsResult, GetHealthResult, RpcEvent, StellarRpcClientOptions } from './client.js'
+export type { GetEventsFilter, GetEventsParams, GetEventsResult, GetHealthResult, RpcEvent, StellarRpcClientOptions, StellarRpcLike } from './client.js'
+export { ScValDecodeError, decodeAmount, decodeScVal, decodeTopic, decodeTopics, isSep11AssetTopic, ledgerOfEventId } from './scval.js'
+export type { DecodedScVal } from './scval.js'
 export { RpcTokenEventsSource } from './token-events-source.js'
-export type { TokenConfig, RpcSourceContext, FetchMovementsResult } from './token-events-source.js'
+export type { TokenConfig, RpcSourceContext, FetchMovementsResult, RpcTokenEventsSourceOptions } from './token-events-source.js'

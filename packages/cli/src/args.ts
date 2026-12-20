@@ -6,7 +6,7 @@
 import { parseArgs } from "node:util";
 import type { ParseArgsConfig } from "node:util";
 import { isAccountId, isValidAccountId } from "@nostro-labs/nostro";
-import type { HorizonRateLimit } from "@nostro-labs/nostro";
+import type { HorizonRateLimit, TokenConfig } from "@nostro-labs/nostro";
 import { stringSetting, stringsSetting } from "./config.js";
 export { CliError, UsageError } from "./errors.js";
 export type { ErrorCode } from "./errors.js";
@@ -39,6 +39,12 @@ export const NETWORK: OptionSpec = {
   network: { type: "string" },
   horizon: { type: "string" },
   account: { type: "string", multiple: true },
+};
+
+/** Commands that read from RPC for token events. */
+export const RPC: OptionSpec = {
+  rpc: { type: "string" },
+  token: { type: "string", multiple: true },
 };
 
 /** Commands that read Horizon can pace their requests with a token bucket. */
@@ -77,6 +83,50 @@ export function parse(argv: readonly string[], options: OptionSpec): Args {
 export function string(args: Args, name: string): string | undefined {
   const v = args.values[name];
   return typeof v === "string" ? v : undefined;
+}
+
+/** RPC endpoint for token events: `--rpc` or `NOSTRO_RPC_URL`. */
+export function rpcUrl(args: Args, io: Io): string | undefined {
+  const raw = string(args, "rpc") ?? io.env.NOSTRO_RPC_URL;
+  if (raw === undefined || raw.trim() === "") return undefined;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new UsageError(`--rpc must be a URL, not ${JSON.stringify(raw)}.`);
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new UsageError(`--rpc must be an http(s) URL, not ${JSON.stringify(raw)}.`);
+  }
+  return raw;
+}
+
+/** Watched SEP-41 tokens from `--token C...:decimals` or `NOSTRO_TOKENS`. */
+export function rpcTokens(args: Args, io: Io): TokenConfig[] {
+  const fromFlag = strings(args, "token");
+  const fromEnv = (io.env.NOSTRO_TOKENS ?? "")
+    .split(/[\s,]+/)
+    .filter((s) => s !== "");
+  const raw = fromFlag.length > 0 ? fromFlag : fromEnv;
+  const seen = new Set<string>();
+  const tokens: TokenConfig[] = [];
+  for (const value of raw) {
+    const parts = value.split(":");
+    if (parts.length !== 2) {
+      throw new UsageError(`--token ${JSON.stringify(value)} must be C...:<decimals>.`);
+    }
+    const [id, decimalsText] = parts as [string, string];
+    if (!/^C[A-Z2-7]{55}$/.test(id)) {
+      throw new UsageError(`--token ${JSON.stringify(value)} has an invalid contract id.`);
+    }
+    if (!/^\d+$/.test(decimalsText) || Number(decimalsText) > 18) {
+      throw new UsageError(`--token decimals must be a whole number from 0 to 18, not ${JSON.stringify(decimalsText)}.`);
+    }
+    if (seen.has(id)) continue;
+    seen.add(id);
+    tokens.push({ id, decimals: Number(decimalsText) });
+  }
+  return tokens;
 }
 
 export function flag(args: Args, name: string): boolean {

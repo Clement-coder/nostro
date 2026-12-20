@@ -1,12 +1,29 @@
 /**
- * The SQLite schema, as ordered migrations tracked in `PRAGMA user_version`.
+ * The SQLite schema, as ordered migrations tracked in `PRAGMA user_version`
+ * and the `migrations` table (with SHA-256 checksums).
  *
  * SQLite integers stop at 64 bits, so amounts are stored as decimal text and
  * constrained to positive integers without leading zeros; sums are taken in
  * application code as bigints. Text memos are BLOBs so NUL survives.
  *
  * Append new migrations; never edit one that has shipped.
+ *
+ * How to add a new value to a closed list (e.g. EXCEPTION_CODES, LINE_ROLES, EVENT_TYPES):
+ * 1. Add the value to the exported constant in `@nostro-labs/nostro`.
+ * 2. Leave existing migrations untouched with their literal lists so their checksums never change.
+ * 3. Append a new migration that updates the CHECK constraint using the imported list from `@nostro-labs/nostro`.
+ * 4. Update `SCHEMA_LISTS` and regenerate the schema manifest.
  */
+import {
+  DISPOSITIONS as CORE_DISPOSITIONS,
+  EVENT_TYPES as CORE_EVENT_TYPES,
+  EXCEPTION_CODES as CORE_EXCEPTION_CODES,
+  EXPECTATION_STATUSES as CORE_EXPECTATION_STATUSES,
+  JOURNAL_ENTRY_KINDS as CORE_JOURNAL_ENTRY_KINDS,
+  LINE_ROLES as CORE_LINE_ROLES,
+  MOVEMENT_KINDS as CORE_MOVEMENT_KINDS,
+  migrationChecksum,
+} from '@nostro-labs/nostro'
 
 const list = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ')
 
@@ -883,11 +900,76 @@ PRIMARY KEY (tenant_id, destination)
              CASE WHEN last_exported_at < 100000000000 THEN last_exported_at * 1000 ELSE last_exported_at END
         FROM exports;
   `,
+  // Migration checksums table for detecting edited or tampered migrations.
+  `
+    CREATE TABLE IF NOT EXISTS migrations (
+      version    INTEGER PRIMARY KEY,
+      checksum   TEXT NOT NULL,
+      applied_at INTEGER NOT NULL
+    );
+  `,
+  // Tenant removal audit log and tenant-scoped delete guards on append-only tables.
+  `
+    CREATE TABLE IF NOT EXISTS tenant_removals (
+      id                TEXT PRIMARY KEY,
+      removed_tenant_id TEXT NOT NULL,
+      removed_at        INTEGER NOT NULL,
+      actor             TEXT NOT NULL,
+      reason            TEXT NOT NULL,
+      row_counts        TEXT NOT NULL CHECK (json_valid(row_counts))
+    );
+    CREATE INDEX IF NOT EXISTS tenant_removals_tenant ON tenant_removals (removed_tenant_id, removed_at);
+
+    DROP TRIGGER IF EXISTS journal_entries_no_delete;
+    CREATE TRIGGER journal_entries_no_delete BEFORE DELETE ON journal_entries
+      WHEN nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'the journal is append-only'); END;
+
+    DROP TRIGGER IF EXISTS journal_lines_no_delete;
+    CREATE TRIGGER journal_lines_no_delete BEFORE DELETE ON journal_lines
+      WHEN nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'the journal is append-only'); END;
+
+    DROP TRIGGER IF EXISTS journal_period_actions_no_delete;
+    CREATE TRIGGER journal_period_actions_no_delete BEFORE DELETE ON journal_period_actions
+      WHEN nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'journal period actions are append-only'); END;
+
+    DROP TRIGGER IF EXISTS refund_links_no_delete;
+    CREATE TRIGGER refund_links_no_delete BEFORE DELETE ON refund_links
+      WHEN nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'the journal is append-only'); END;
+
+    DROP TRIGGER IF EXISTS events_no_delete;
+    CREATE TRIGGER events_no_delete BEFORE DELETE ON events
+      WHEN nostro_event_prune_allowed() = 0 AND nostro_tenant_removal_allowed(OLD.tenant_id) = 0
+      BEGIN SELECT RAISE(ABORT, 'the event log is append-only'); END;
+  `,
+  // Tenant-scoped keyset pages must not scan other tenants' sequence rows.
   `
     CREATE INDEX IF NOT EXISTS movements_tenant_seq ON movements (tenant_id, seq);
     CREATE INDEX IF NOT EXISTS expectations_tenant_seq ON expectations (tenant_id, seq);
     CREATE INDEX IF NOT EXISTS exceptions_tenant_seq ON exceptions (tenant_id, seq);
     CREATE INDEX IF NOT EXISTS journal_entries_tenant_seq ON journal_entries (tenant_id, seq);
   `,
-
 ]
+
+export const SCHEMA_LISTS = {
+  movementKinds: CORE_MOVEMENT_KINDS,
+  dispositions: CORE_DISPOSITIONS,
+  expectationStatuses: CORE_EXPECTATION_STATUSES,
+  exceptionCodes: CORE_EXCEPTION_CODES,
+  lineRoles: CORE_LINE_ROLES,
+  journalEntryKinds: CORE_JOURNAL_ENTRY_KINDS,
+  eventTypes: CORE_EVENT_TYPES,
+} as const
+
+export const MIGRATION_CHECKSUMS: readonly string[] = MIGRATIONS.map((sql) => migrationChecksum(sql))
+
+/** Known checksums from published 0.1.0 releases for historical migrations. */
+export const KNOWN_010_CHECKSUMS: Readonly<Record<number, readonly string[]>> = {}
+
+export function isAcceptedMigrationChecksum(version: number, checksum: string): boolean {
+  if (MIGRATION_CHECKSUMS[version - 1] === checksum) return true
+  return KNOWN_010_CHECKSUMS[version]?.includes(checksum) ?? false
+}
