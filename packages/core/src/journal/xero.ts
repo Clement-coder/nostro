@@ -1,7 +1,7 @@
 import type { JournalEntry } from '../model/index.js'
 import { journalCsvCell, journalCsvRow, journalExportEntries } from './csv.js'
 import type { LedgerExportOptions } from './ledger-export.js'
-import { validateLedgerExport, visibleLines } from './ledger-export.js'
+import { computeLineReportingAmounts, formatReportingAmount, validateLedgerExport, visibleLines } from './ledger-export.js'
 
 export const JOURNAL_XERO_COLUMNS = [
   'Narration',
@@ -21,8 +21,35 @@ export interface JournalXeroOptions extends LedgerExportOptions {
   readonly taxRate?: string
 }
 
-function entryRows(entry: JournalEntry, options: JournalXeroOptions, taxRate: string): string[] {
+async function entryRows(entry: JournalEntry, options: JournalXeroOptions, taxRate: string): Promise<string[]> {
+  const inReporting = options.inReportingCurrency === true
   const narration = `${entry.id} ${entry.description}`
+
+  if (inReporting) {
+    const tenantId = options.tenantId
+    const valuation = entry.movementId !== null
+      ? await options.store.getValuation(tenantId, entry.movementId)
+      : null
+
+    const reportingAmounts = computeLineReportingAmounts(entry, options, valuation)
+    const lines = visibleLines(entry, options)
+    return lines.map((line, i) => {
+      const ra = reportingAmounts![i]!
+      const repStr = formatReportingAmount(ra.raw, ra.decimals)
+      // Description: original entry description + original amount/asset
+      const desc = `${entry.description} [${ra.originalStr} ${ra.originalAsset}]`
+      return journalCsvRow([
+        journalCsvCell(narration, true),
+        journalCsvCell(entry.effectiveAt.toISOString().slice(0, 10)),
+        journalCsvCell(options.accountMap[line.account]!, true),
+        journalCsvCell(desc, true),
+        journalCsvCell(taxRate, true),
+        journalCsvCell(line.side === 'debit' ? repStr : null),
+        journalCsvCell(line.side === 'credit' ? repStr : null),
+      ])
+    })
+  }
+
   return visibleLines(entry, options).map((line) =>
     journalCsvRow([
       journalCsvCell(narration, true),
@@ -46,7 +73,7 @@ export async function* journalXeroEntries(options: JournalXeroOptions): AsyncGen
   const throughSeq = await validateLedgerExport(options, 'Xero')
   const taxRate = options.taxRate ?? 'No Tax'
   for await (const entry of journalExportEntries({ ...options, throughSeq })) {
-    yield { id: entry.id, rows: entryRows(entry, options, taxRate) }
+    yield { id: entry.id, rows: await entryRows(entry, options, taxRate) }
   }
 }
 
