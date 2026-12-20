@@ -11,7 +11,11 @@ import type {
   AccountOpening,
   AccountOpeningQuery,
   ApiKeyRow,
+  ApiWriteAuditEntry,
+  ApiWriteQuery,
+  ApiWriteRow,
   NewApiKeyRow,
+  NewApiWriteRow,
   SyncStateRow,
   WatchedAccountRow,
   Allocation,
@@ -320,6 +324,7 @@ class MysqlReader implements StoreReader {
 
   async listMovements(q: MovementQuery): Promise<Movement[]> {
     if (q.ids?.length === 0) return []
+    const desc = q.order === 'desc'
     const w = new Where()
       .add((p) => `tenant_id = ${p}`, q.tenantId)
       .in((p) => `id IN (${p})`, q.ids)
@@ -329,12 +334,15 @@ class MysqlReader implements StoreReader {
       .add((p) => `tx_hash = ${p}`, q.txHash)
       .add((p) => `counterparty = ${p}`, q.counterparty)
       .add((p) => `kind = ${p}`, q.kind)
+      .add((p) => `asset = ${p}`, q.asset)
+      .add((p) => `direction = ${p}`, q.direction)
       .add((p) => `ledger >= ${p}`, q.fromLedger)
       .add((p) => `ledger < ${p}`, q.toLedger)
       .add((p) => `occurred_at >= ${p}`, q.occurredFrom)
       .add((p) => `occurred_at < ${p}`, q.occurredBefore)
-      .add((p) => `seq > ${p}`, q.afterSeq)
-    const sql = `SELECT * FROM ${this.s}.movements${w} ORDER BY seq${w.limit(q.limit)}`
+      .add((p) => (desc ? `seq < ${p}` : `seq > ${p}`), q.afterSeq)
+    addMysqlAmountFilters(w, q)
+    const sql = `SELECT * FROM ${this.s}.movements${w} ORDER BY seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`
     return (await this.run<MovementRow>(sql, w.params)).map(toMovement)
   }
 
@@ -368,17 +376,25 @@ class MysqlReader implements StoreReader {
 
   async listExpectations(q: ExpectationQuery): Promise<Expectation[]> {
     if (q.ids?.length === 0) return []
+    const desc = q.order === 'desc'
     const w = new Where()
       .add((p) => `tenant_id = ${p}`, q.tenantId)
       .in((p) => `id IN (${p})`, q.ids)
       .add((p) => `account = ${p}`, q.account)
       .add((p) => `asset = ${p}`, q.asset)
       .add((p) => `direction = ${p}`, q.direction)
+      .add((p) => `due_at >= ${p}`, q.dueFrom)
+      .add((p) => `due_at < ${p}`, q.dueTo)
+      .add((p) => `status IN ('open', 'partially_paid') AND due_at IS NOT NULL AND due_at < ${p}`, q.overdueBefore)
       .in((p) => `status IN (${p})`, q.status)
       .add((p) => `expires_at <= ${p}`, q.expiresBefore)
       .add((p) => `muxed_id = ${p}`, q.muxedId === undefined ? undefined : q.muxedId.toString())
-      .add((p) => `seq > ${p}`, q.afterSeq)
-    const sql = `SELECT * FROM ${this.s}.expectations${w} ORDER BY seq${w.limit(q.limit)}`
+      .add((p) => (desc ? `seq < ${p}` : `seq > ${p}`), q.afterSeq)
+    if (q.referencePrefix !== undefined) {
+      w.add((p) => `LEFT(reference, ${q.referencePrefix!.length}) = ${p}`, q.referencePrefix)
+    }
+    addMysqlAmountFilters(w, q)
+    const sql = `SELECT * FROM ${this.s}.expectations${w} ORDER BY seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`
     return (await this.run<ExpectationRow>(sql, w.params)).map(toExpectation)
   }
 
@@ -458,6 +474,7 @@ class MysqlReader implements StoreReader {
 
   async listExceptions(q: ExceptionQuery): Promise<ExceptionRecord[]> {
     if (q.ids?.length === 0 || q.movementIds?.length === 0 || q.expectationIds?.length === 0) return []
+    const desc = q.order === 'desc'
     const w = new Where()
       .add((p) => `tenant_id = ${p}`, q.tenantId)
       .in((p) => `id IN (${p})`, q.ids)
@@ -467,8 +484,8 @@ class MysqlReader implements StoreReader {
       .in((p) => `movement_id IN (${p})`, q.movementIds)
       .add((p) => `expectation_id = ${p}`, q.expectationId)
       .in((p) => `expectation_id IN (${p})`, q.expectationIds)
-      .add((p) => `seq > ${p}`, q.afterSeq)
-    const sql = `SELECT * FROM ${this.s}.exceptions${w} ORDER BY seq${w.limit(q.limit)}`
+      .add((p) => (desc ? `seq < ${p}` : `seq > ${p}`), q.afterSeq)
+    const sql = `SELECT * FROM ${this.s}.exceptions${w} ORDER BY seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`
     return (await this.run<ExceptionRow>(sql, w.params)).map(toException)
   }
 
@@ -554,11 +571,12 @@ class MysqlReader implements StoreReader {
 
   async listJournalEntries(q: JournalQuery): Promise<JournalEntry[]> {
     if (q.movementIds?.length === 0) return []
+    const desc = q.order === 'desc'
     const w = new Where()
       .add((p) => `tenant_id = ${p}`, q.tenantId)
       .add((p) => `movement_id = ${p}`, q.movementId)
       .in((p) => `movement_id IN (${p})`, q.movementIds)
-      .add((p) => `seq > ${p}`, q.afterSeq)
+      .add((p) => (desc ? `seq < ${p}` : `seq > ${p}`), q.afterSeq)
       .add((p) => `effective_at >= ${p}`, q.effectiveFrom)
       .add((p) => `effective_at < ${p}`, q.effectiveBefore)
       .add((p) => `posted_at < ${p}`, q.postedBefore)
@@ -571,7 +589,7 @@ class MysqlReader implements StoreReader {
         q.entityId,
       )
     const entries = await this.run<JournalEntryRow>(
-      `SELECT * FROM ${this.s}.journal_entries${w} ORDER BY seq${w.limit(q.limit)}`,
+      `SELECT * FROM ${this.s}.journal_entries${w} ORDER BY seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`,
       w.params,
     )
     if (entries.length === 0) return []
@@ -773,6 +791,84 @@ class MysqlReader implements StoreReader {
     sql += ' ORDER BY price_timestamp ASC'
     const rows = await this.run<MovementValuationRow>(sql, params)
     return rows.map(toValuation)
+  }
+
+  async listApiWrites(q: ApiWriteQuery): Promise<ApiWriteAuditEntry[]> {
+    const desc = q.order === 'desc'
+    const w = new Where()
+      .add((p) => `s.tenant_id = ${p}`, q.tenantId)
+      .add(() => `s.phase = 'started'`, true)
+      .add((p) => `s.key_id = ${p}`, q.keyId)
+      .add((p) => `COALESCE(f.subject_id, s.subject_id) = ${p}`, q.subjectId)
+      .add((p) => `s.operation_id = ${p}`, q.operationId)
+      .add((p) => `s.occurred_at >= ${p}`, q.from)
+      .add((p) => `s.occurred_at < ${p}`, q.to)
+      .add((p) => (desc ? `s.seq < ${p}` : `s.seq > ${p}`), q.afterSeq)
+    const rows = await this.run<{
+      seq: number | string
+      request_id: string
+      tenant_id: string
+      started_at: Date
+      finished_at: Date | null
+      key_id: string
+      key_label: string | null
+      method: 'POST' | 'DELETE'
+      operation_id: string
+      subject_id: string | null
+      body_sha256: string | null
+      status_code: number | null
+      problem_code: string | null
+    }>(
+      `SELECT s.seq AS seq, s.request_id AS request_id, s.tenant_id AS tenant_id,
+              s.occurred_at AS started_at, f.occurred_at AS finished_at,
+              s.key_id AS key_id, s.key_label AS key_label, s.method AS method,
+              s.operation_id AS operation_id, COALESCE(f.subject_id, s.subject_id) AS subject_id,
+              s.body_sha256 AS body_sha256, f.status_code AS status_code, f.problem_code AS problem_code
+         FROM ${this.s}.api_writes s
+         LEFT JOIN ${this.s}.api_writes f
+           ON f.tenant_id = s.tenant_id AND f.request_id = s.request_id AND f.phase = 'finished'
+        ${w}
+        ORDER BY s.seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`,
+      w.params,
+    )
+    return rows.map((row) =>
+      Object.freeze({
+        seq: Number(row.seq),
+        requestId: row.request_id,
+        tenantId: row.tenant_id,
+        startedAt: row.started_at,
+        finishedAt: row.finished_at,
+        keyId: row.key_id,
+        keyLabel: row.key_label,
+        method: row.method,
+        operationId: row.operation_id,
+        subjectId: row.subject_id,
+        bodySha256: row.body_sha256,
+        statusCode: row.status_code,
+        problemCode: row.problem_code,
+      }),
+    )
+  }
+}
+
+function addMysqlAmountFilters(
+  w: Where,
+  q: { readonly amount?: Money; readonly minAmount?: Money; readonly maxAmount?: Money },
+): void {
+  if (q.amount !== undefined) {
+    w.add((p) => `asset = ${p}`, q.amount.asset)
+    w.add((p) => `decimals = ${p}`, q.amount.decimals)
+    w.add((p) => `amount = CAST(${p} AS DECIMAL(40, 0))`, q.amount.raw.toString())
+  }
+  if (q.minAmount !== undefined) {
+    w.add((p) => `asset = ${p}`, q.minAmount.asset)
+    w.add((p) => `decimals = ${p}`, q.minAmount.decimals)
+    w.add((p) => `amount >= CAST(${p} AS DECIMAL(40, 0))`, q.minAmount.raw.toString())
+  }
+  if (q.maxAmount !== undefined) {
+    w.add((p) => `asset = ${p}`, q.maxAmount.asset)
+    w.add((p) => `decimals = ${p}`, q.maxAmount.decimals)
+    w.add((p) => `amount <= CAST(${p} AS DECIMAL(40, 0))`, q.maxAmount.raw.toString())
   }
 }
 
@@ -1052,6 +1148,34 @@ class MysqlTx extends MysqlReader implements StoreTx {
         [at, id],
       )
     }
+  }
+
+  async insertApiWrite(input: NewApiWriteRow): Promise<ApiWriteRow> {
+    const result = await this.exec(
+      `INSERT INTO ${this.s}.api_writes (
+         request_id, phase, tenant_id, occurred_at, key_id, key_label,
+         method, operation_id, subject_id, body_sha256, status_code, problem_code
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.requestId,
+        input.phase,
+        input.tenantId,
+        input.occurredAt,
+        input.keyId,
+        input.keyLabel,
+        input.method,
+        input.operationId,
+        input.subjectId,
+        input.bodySha256,
+        input.statusCode,
+        input.problemCode,
+      ],
+    )
+    return Object.freeze({
+      ...input,
+      seq: Number(result.insertId),
+      occurredAt: new Date(input.occurredAt.getTime()),
+    })
   }
 
   async addWatchedAccount(row: WatchedAccountRow): Promise<WatchedAccountRow> {

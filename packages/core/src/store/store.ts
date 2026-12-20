@@ -76,6 +76,11 @@ export interface MovementQuery {
   readonly entityId?: string
   readonly counterparty?: string
   readonly kind?: MovementKind
+  readonly asset?: AssetId
+  readonly direction?: Direction
+  readonly amount?: Money
+  readonly minAmount?: Money
+  readonly maxAmount?: Money
   /** Inclusive lower bound for ledger. */
   readonly fromLedger?: number
   /** Exclusive upper bound for ledger. */
@@ -84,8 +89,9 @@ export interface MovementQuery {
   readonly occurredFrom?: Date
   /** Occurred strictly before this instant. */
   readonly occurredBefore?: Date
-  /** Return movements with `seq` greater than this; for paging in ingest order. */
+  /** Return movements with `seq` greater than this (or less than this when `order` is `'desc'`). */
   readonly afterSeq?: number
+  readonly order?: 'asc' | 'desc'
   readonly limit?: number
 }
 
@@ -105,10 +111,19 @@ export interface ExpectationQuery {
   readonly account?: string
   readonly asset?: AssetId
   readonly direction?: Direction
+  readonly amount?: Money
+  readonly minAmount?: Money
+  readonly maxAmount?: Money
+  readonly dueFrom?: Date
+  readonly dueTo?: Date
+  /** When set, return only open or partially_paid expectations with `dueAt < overdueBefore`. */
+  readonly overdueBefore?: Date
+  readonly referencePrefix?: string
   readonly status?: readonly ExpectationStatus[]
   readonly muxedId?: bigint
-  /** Return expectations with `seq` greater than this; for paging in creation order. */
+  /** Return expectations with `seq` greater than this (or less than this when `order` is `'desc'`). */
   readonly afterSeq?: number
+  readonly order?: 'asc' | 'desc'
   readonly limit?: number
 }
 
@@ -137,8 +152,9 @@ export interface ExceptionQuery {
   readonly movementIds?: readonly string[]
   readonly expectationId?: string
   readonly expectationIds?: readonly string[]
-  /** Return exceptions with `seq` greater than this; for paging in opening order. */
+  /** Return exceptions with `seq` greater than this (or less than this when `order` is `'desc'`). */
   readonly afterSeq?: number
+  readonly order?: 'asc' | 'desc'
   readonly limit?: number
 }
 
@@ -239,6 +255,55 @@ export interface NewApiKeyRow {
   readonly createdAt: Date
 }
 
+export type ApiWritePhase = 'started' | 'finished'
+
+export interface NewApiWriteRow {
+  readonly requestId: string
+  readonly phase: ApiWritePhase
+  readonly tenantId: string
+  readonly occurredAt: Date
+  readonly keyId: string
+  readonly keyLabel: string | null
+  readonly method: 'POST' | 'DELETE'
+  readonly operationId: string
+  readonly subjectId: string | null
+  readonly bodySha256: string | null
+  readonly statusCode: number | null
+  readonly problemCode: string | null
+}
+
+export interface ApiWriteRow extends NewApiWriteRow {
+  readonly seq: number
+}
+
+export interface ApiWriteAuditEntry {
+  readonly seq: number
+  readonly requestId: string
+  readonly tenantId: string
+  readonly startedAt: Date
+  readonly finishedAt: Date | null
+  readonly keyId: string
+  readonly keyLabel: string | null
+  readonly method: 'POST' | 'DELETE'
+  readonly operationId: string
+  readonly subjectId: string | null
+  readonly bodySha256: string | null
+  readonly statusCode: number | null
+  readonly problemCode: string | null
+}
+
+export interface ApiWriteQuery {
+  readonly tenantId: string
+  readonly keyId?: string
+  readonly subjectId?: string
+  readonly operationId?: string
+  readonly from?: Date
+  readonly to?: Date
+  readonly afterSeq?: number
+  readonly order?: 'asc' | 'desc'
+  readonly limit?: number
+}
+
 /** An account the tenant's worker syncs: from the config file (`config`) or added through the API. */
 export interface WatchedAccountRow {
   readonly tenantId: string
@@ -327,6 +392,8 @@ export interface StoreReader extends JournalReader {
   listDeliveryConsumers(tenantId: string): Promise<string[]>
   /** Rewind audit records, newest first. */
   listRewinds(query: RewindQuery): Promise<Rewind[]>
+  /** API write audit entries, joining started and finished rows per request. */
+  listApiWrites(query: ApiWriteQuery): Promise<ApiWriteAuditEntry[]>
 }
 
 /**
@@ -403,6 +470,8 @@ export interface StoreTx extends StoreReader, JournalTx {
   revokeApiKey(id: string, at: Date): Promise<ApiKeyRow>
   /** Record that each key was used at its time, keeping the latest per key. Unknown ids are ignored. */
   recordApiKeyUse(uses: readonly { readonly id: string; readonly at: Date }[]): Promise<void>
+  /** Append one API write audit row (`started` or `finished`). */
+  insertApiWrite(row: NewApiWriteRow): Promise<ApiWriteRow>
 
   /** Add a watched account. Idempotent: an account already watched keeps its original row. */
   addWatchedAccount(row: WatchedAccountRow): Promise<WatchedAccountRow>
@@ -471,8 +540,9 @@ export interface JournalQuery {
   readonly account?: string
   /** Filter entries with at least one line on this entity. */
   readonly entityId?: string
-  /** Entries with `seq` greater than this, for paging in posting order. */
+  /** Entries with `seq` greater than this (or less than this when `order` is `'desc'`). */
   readonly afterSeq?: number
+  readonly order?: 'asc' | 'desc'
   /** Effective on or after this instant. */
   readonly effectiveFrom?: Date
   /** Effective strictly before this instant. */

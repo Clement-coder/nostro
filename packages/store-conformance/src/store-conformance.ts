@@ -10,6 +10,7 @@ import { describeRefundConformance } from './refund-conformance.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type {
   Disposition,
+  HubbleTransferRow,
   NewAccountOpening,
   NewDeliveryAttempt,
   NewException,
@@ -34,6 +35,7 @@ import {
   doctor,
   eventCursorKey,
   failureReason,
+  importHistory,
   getConsumerStatus,
   normalizeReference,
   postJournal,
@@ -114,6 +116,23 @@ export function describeStoreConformance(
     }
 
     describe('movements', () => {
+      it('imports Hubble history idempotently', async () => {
+        const transfer: HubbleTransferRow = {
+          transaction_hash: 'a'.repeat(64), operation_id: 17, event_topic: 'transfer', from: PAYER, to: ACCOUNT,
+          to_muxed: null, to_muxed_id: null, asset_type: 'native', asset_code: null, asset_issuer: null,
+          amount_raw: '10000000', ledger_sequence: 10, closed_at: '2025-01-01T00:00:00Z',
+          memo_type: 'MemoTypeMemoNone', memo: null,
+        }
+        const fee = { ...transfer, transaction_hash: 'b'.repeat(64), operation_id: null, event_topic: 'fee', from: ACCOUNT, to: null, amount_raw: '100' }
+        const source = async function* () { yield transfer; yield fee }
+        const first = await importHistory({ store, tenantId: T, network: 'testnet', account: ACCOUNT, rows: source() })
+        const snapshot = await store.listMovements({ tenantId: T, account: ACCOUNT })
+        const second = await importHistory({ store, tenantId: T, network: 'testnet', account: ACCOUNT, rows: source() })
+        expect(first).toMatchObject({ imported: 2, duplicates: 0 })
+        expect(second).toMatchObject({ imported: 0, duplicates: 2 })
+        expect(await store.listMovements({ tenantId: T, account: ACCOUNT })).toEqual(snapshot)
+      })
+
       it('records movements in ingest order with store-assigned identity', async () => {
         const a = await record()
         const b = await record()

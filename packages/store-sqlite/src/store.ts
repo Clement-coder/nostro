@@ -21,7 +21,11 @@ import type {
   AccountOpening,
   AccountOpeningQuery,
   ApiKeyRow,
+  ApiWriteAuditEntry,
+  ApiWriteQuery,
+  ApiWriteRow,
   NewApiKeyRow,
+  NewApiWriteRow,
   SyncStateRow,
   WatchedAccountRow,
   Allocation,
@@ -610,6 +614,7 @@ class SqliteReader implements StoreReader {
   }
 
   async listMovements(q: MovementQuery): Promise<Movement[]> {
+    const desc = q.order === 'desc'
     const w = new Where()
       .add('tenant_id = ?', q.tenantId)
       .in('id', q.ids)
@@ -619,12 +624,15 @@ class SqliteReader implements StoreReader {
       .add('tx_hash = ?', q.txHash)
       .add('counterparty = ?', q.counterparty)
       .add('kind = ?', q.kind)
+      .add('asset = ?', q.asset)
+      .add('direction = ?', q.direction)
       .add('ledger >= ?', q.fromLedger)
       .add('ledger < ?', q.toLedger)
       .add('occurred_at >= ?', ms(q.occurredFrom) ?? undefined)
       .add('occurred_at < ?', ms(q.occurredBefore) ?? undefined)
-      .add('seq > ?', q.afterSeq)
-    return this.all(`SELECT * FROM movements${w} ORDER BY seq${w.limit(q.limit)}`, w.params).map(toMovement)
+      .add(desc ? 'seq < ?' : 'seq > ?', q.afterSeq)
+    addAmountFilters(w, q)
+    return this.all(`SELECT * FROM movements${w} ORDER BY seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`, w.params).map(toMovement)
   }
 
   async getExpectation(tenantId: string, id: string): Promise<Expectation | null> {
@@ -661,17 +669,27 @@ w.add('tenant_id = ?', query.tenantId)
   }
 
   async listExpectations(q: ExpectationQuery): Promise<Expectation[]> {
+    const desc = q.order === 'desc'
     const w = new Where()
       .add('tenant_id = ?', q.tenantId)
       .in('id', q.ids)
       .add('account = ?', q.account)
       .add('asset = ?', q.asset)
       .add('direction = ?', q.direction)
+      .add('due_at >= ?', ms(q.dueFrom) ?? undefined)
+      .add('due_at < ?', ms(q.dueTo) ?? undefined)
       .in('status', q.status)
       .add('expires_at <= ?', q.expiresBefore?.getTime())
       .add('muxed_id = ?', q.muxedId === undefined ? undefined : q.muxedId.toString())
-      .add('seq > ?', q.afterSeq)
-    return this.all(`SELECT * FROM expectations${w} ORDER BY seq${w.limit(q.limit)}`, w.params).map(toExpectation)
+      .add(desc ? 'seq < ?' : 'seq > ?', q.afterSeq)
+    addAmountFilters(w, q)
+    if (q.overdueBefore !== undefined) {
+      w.add("status IN ('open', 'partially_paid') AND due_at IS NOT NULL AND due_at < ?", q.overdueBefore.getTime())
+    }
+    if (q.referencePrefix !== undefined) {
+      w.add('instr(reference, ?) = 1', q.referencePrefix)
+    }
+    return this.all(`SELECT * FROM expectations${w} ORDER BY seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`, w.params).map(toExpectation)
   }
 
   async listAllocations(q: AllocationQuery): Promise<Allocation[]> {
@@ -726,6 +744,7 @@ w.add('tenant_id = ?', query.tenantId)
   }
 
   async listExceptions(q: ExceptionQuery): Promise<ExceptionRecord[]> {
+    const desc = q.order === 'desc'
     const w = new Where()
       .add('tenant_id = ?', q.tenantId)
       .in('id', q.ids)
@@ -735,8 +754,8 @@ w.add('tenant_id = ?', query.tenantId)
       .in('movement_id', q.movementIds)
       .add('expectation_id = ?', q.expectationId)
       .in('expectation_id', q.expectationIds)
-      .add('seq > ?', q.afterSeq)
-    return this.all(`SELECT * FROM exceptions${w} ORDER BY seq${w.limit(q.limit)}`, w.params).map(toException)
+      .add(desc ? 'seq < ?' : 'seq > ?', q.afterSeq)
+    return this.all(`SELECT * FROM exceptions${w} ORDER BY seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`, w.params).map(toException)
   }
 
   async listEvents(q: EventQuery): Promise<OutboxEvent[]> {
@@ -851,11 +870,12 @@ w.add('tenant_id = ?', query.tenantId)
   }
 
   async listJournalEntries(q: JournalQuery): Promise<JournalEntry[]> {
+    const desc = q.order === 'desc'
     const w = new Where()
       .add('tenant_id = ?', q.tenantId)
       .add('movement_id = ?', q.movementId)
       .in('movement_id', q.movementIds)
-      .add('seq > ?', q.afterSeq)
+      .add(desc ? 'seq < ?' : 'seq > ?', q.afterSeq)
       .add('effective_at >= ?', q.effectiveFrom?.getTime())
       .add('effective_at < ?', q.effectiveBefore?.getTime())
       .add('posted_at < ?', q.postedBefore?.getTime())
@@ -867,7 +887,7 @@ w.add('tenant_id = ?', query.tenantId)
         'EXISTS (SELECT 1 FROM journal_lines l WHERE l.entry_id = journal_entries.id AND l.entity_id = ?)',
         q.entityId,
       )
-    const selected = `SELECT * FROM journal_entries${w} ORDER BY seq${w.limit(q.limit)}`
+    const selected = `SELECT * FROM journal_entries${w} ORDER BY seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`
     const entries = this.all(selected, w.params)
     if (entries.length === 0) return []
     const lines = this.all(
@@ -977,6 +997,72 @@ w.add('tenant_id = ?', query.tenantId)
     sql += ' ORDER BY price_timestamp ASC'
     const rows = this.all(sql, params)
     return Promise.resolve(rows.map(toValuation))
+  }
+
+  async listApiWrites(q: ApiWriteQuery): Promise<ApiWriteAuditEntry[]> {
+    const desc = q.order === 'desc'
+    const w = new Where()
+      .add('s.tenant_id = ?', q.tenantId)
+      .add("s.phase = 'started'")
+      .add('s.key_id = ?', q.keyId)
+      .add('COALESCE(f.subject_id, s.subject_id) = ?', q.subjectId)
+      .add('s.operation_id = ?', q.operationId)
+      .add('s.occurred_at >= ?', ms(q.from) ?? undefined)
+      .add('s.occurred_at < ?', ms(q.to) ?? undefined)
+      .add(desc ? 's.seq < ?' : 's.seq > ?', q.afterSeq)
+    const rows = this.all(
+      `SELECT s.seq AS seq, s.request_id AS request_id, s.tenant_id AS tenant_id,
+              s.occurred_at AS started_at, f.occurred_at AS finished_at,
+              s.key_id AS key_id, s.key_label AS key_label, s.method AS method,
+              s.operation_id AS operation_id, COALESCE(f.subject_id, s.subject_id) AS subject_id,
+              s.body_sha256 AS body_sha256, f.status_code AS status_code, f.problem_code AS problem_code
+         FROM api_writes s
+         LEFT JOIN api_writes f
+           ON f.tenant_id = s.tenant_id AND f.request_id = s.request_id AND f.phase = 'finished'
+        ${w}
+        ORDER BY s.seq${desc ? ' DESC' : ''}${w.limit(q.limit)}`,
+      w.params,
+    )
+    return rows.map((row) =>
+      Object.freeze({
+        seq: Number(row.seq),
+        requestId: row.request_id as string,
+        tenantId: row.tenant_id as string,
+        startedAt: new Date(row.started_at as number),
+        finishedAt: row.finished_at === null ? null : new Date(row.finished_at as number),
+        keyId: row.key_id as string,
+        keyLabel: row.key_label as string | null,
+        method: row.method as 'POST' | 'DELETE',
+        operationId: row.operation_id as string,
+        subjectId: row.subject_id as string | null,
+        bodySha256: row.body_sha256 as string | null,
+        statusCode: row.status_code === null ? null : Number(row.status_code),
+        problemCode: row.problem_code as string | null,
+      }),
+    )
+  }
+}
+
+function addAmountFilters(
+  w: Where,
+  q: { readonly amount?: Money; readonly minAmount?: Money; readonly maxAmount?: Money },
+): void {
+  if (q.amount !== undefined) {
+    w.add('asset = ?', q.amount.asset)
+    w.add('decimals = ?', q.amount.decimals)
+    w.add('amount = ?', q.amount.raw.toString())
+  }
+  if (q.minAmount !== undefined) {
+    const raw = q.minAmount.raw.toString()
+    w.add('asset = ?', q.minAmount.asset)
+    w.add('decimals = ?', q.minAmount.decimals)
+    w.add('(length(amount) > length(?) OR (length(amount) = length(?) AND amount >= ?))', raw, raw, raw)
+  }
+  if (q.maxAmount !== undefined) {
+    const raw = q.maxAmount.raw.toString()
+    w.add('asset = ?', q.maxAmount.asset)
+    w.add('decimals = ?', q.maxAmount.decimals)
+    w.add('(length(amount) < length(?) OR (length(amount) = length(?) AND amount <= ?))', raw, raw, raw)
   }
 }
 
@@ -1113,6 +1199,35 @@ class SqliteTx extends SqliteReader implements StoreTx {
     for (const { id, at } of uses) {
       this.exec('UPDATE api_keys SET last_used_at = MAX(COALESCE(last_used_at, 0), ?) WHERE id = ?', [at.getTime(), id])
     }
+  }
+
+  async insertApiWrite(input: NewApiWriteRow): Promise<ApiWriteRow> {
+    const info = this.db
+      .prepare(
+        `INSERT INTO api_writes (
+           request_id, phase, tenant_id, occurred_at, key_id, key_label,
+           method, operation_id, subject_id, body_sha256, status_code, problem_code
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.requestId,
+        input.phase,
+        input.tenantId,
+        input.occurredAt.getTime(),
+        input.keyId,
+        input.keyLabel,
+        input.method,
+        input.operationId,
+        input.subjectId,
+        input.bodySha256,
+        input.statusCode,
+        input.problemCode,
+      )
+    return Object.freeze({
+      ...input,
+      seq: Number(info.lastInsertRowid),
+      occurredAt: new Date(input.occurredAt.getTime()),
+    })
   }
 
   async addWatchedAccount(row: WatchedAccountRow): Promise<WatchedAccountRow> {

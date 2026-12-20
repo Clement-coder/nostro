@@ -21,8 +21,9 @@ import {
   splitByEntry,
   walletStatement,
 } from '@nostro-labs/nostro'
+import { createClient } from '@nostro-labs/client'
 import { COMMON, CliError, UsageError, date, flag, integer, positionals, string, strings, tenant } from '../args.js'
-import { remote, withBackend } from '../backend.js'
+import { problemError, remote, withBackend } from '../backend.js'
 import type { Command } from '../command.js'
 import { withStore } from '../command.js'
 import { write } from '../io.js'
@@ -464,28 +465,80 @@ Dates are 2026-10-31 (midnight UTC) or an instant with its offset, 2026-10-31T17
     if (batchArg !== undefined && destination === undefined) throw new UsageError('--batch requires --destination <name>.')
     if (batchArg !== undefined && showBatches) throw new UsageError('--batch and --batches cannot be used together.')
 
-    // Remote mode has only journal.csv on the API. Other formats need the
-    // store, and export batches live in the store too.
-    if (remote(args, io) !== undefined) {
-      if (format !== 'csv') throw new UsageError(`--format ${format} needs a local database; --api can export csv only.`)
+    const remoteConfig = remote(args, io)
+    if (remoteConfig !== undefined) {
       if (decimalsArg !== undefined) throw new UsageError('--decimals needs a local database; --api exports exact amounts.')
       if (destination !== undefined || showBatches) throw new UsageError('--destination and --batches need a local database.')
-      const text = await withBackend(args, io, (backend) =>
-        backend.journalCsv({
-          tenantId,
-          ...(from === undefined ? {} : { from }),
-          ...(to === undefined ? {} : { to }),
-          ...(entityArg === undefined ? {} : { entityId: entityArg }),
-        }),
-      )
-      if (output === undefined) {
-        await write(io.stdout, text)
-      } else {
-        const path = resolve(io.cwd, output)
-        await writeFile(path, text, { encoding: 'utf8', flag: force ? 'w' : 'wx' })
-        await write(io.stdout, `Wrote journal line(s) to ${path}.\n`)
+      const client = createClient({ baseUrl: remoteConfig.url, apiKey: remoteConfig.key })
+
+      async function* streamParts(chunks: AsyncIterable<Uint8Array>): AsyncGenerator<Part> {
+        const decoder = new TextDecoder()
+        for await (const chunk of chunks) {
+          const text = decoder.decode(chunk, { stream: true })
+          if (text !== '') yield { file: 1, rows: [text] }
+        }
+        const tail = decoder.decode()
+        if (tail !== '') yield { file: 1, rows: [tail] }
       }
-      return 0
+
+      try {
+        if (recordExport) {
+          const chunks =
+            kind === 'movements'
+              ? client.exportMovementsCsv({
+                  ...(flag(args, 'include-memo') ? { includeMemo: 'true' } : {}),
+                  ...(from === undefined ? {} : { from: from.toISOString() }),
+                  ...(to === undefined ? {} : { to: to.toISOString() }),
+                })
+              : kind === 'expectations'
+                ? client.exportExpectationsCsv()
+                : kind === 'exceptions'
+                  ? client.exportExceptionsCsv()
+                  : client.exportAllocationsCsv()
+          const written = await emit(streamParts(chunks), output, force, io)
+          if (output !== undefined) await write(io.stdout, `Wrote ${kind} to ${written.paths.join(', ')}.\n`)
+          return 0
+        }
+
+        if (format === 'csv') {
+          const text = await withBackend(args, io, (backend) =>
+            backend.journalCsv({
+              tenantId,
+              ...(from === undefined ? {} : { from }),
+              ...(to === undefined ? {} : { to }),
+              ...(entityArg === undefined ? {} : { entityId: entityArg }),
+            }),
+          )
+          if (output === undefined) {
+            await write(io.stdout, text)
+          } else {
+            async function* textPart(): AsyncGenerator<Part> {
+              if (text !== '') yield { file: 1, rows: [text] }
+            }
+            const written = await emit(textPart(), output, force, io)
+            await write(io.stdout, `Wrote journal line(s) to ${written.paths.join(', ')}.\n`)
+          }
+          return 0
+        }
+
+        const accountMap = accountMapPath === undefined ? undefined : await readMap(accountMapPath, io.cwd, 'account')
+        const commodityMap = commodityMapPath === undefined ? undefined : await readMap(commodityMapPath, io.cwd, 'commodity')
+        const chunks = client.exportAccounting(format as 'quickbooks' | 'xero' | 'beancount' | 'ofx', {
+          ...(from === undefined ? {} : { from: from.toISOString() }),
+          ...(to === undefined ? {} : { to: to.toISOString() }),
+          ...(entityArg === undefined ? {} : { entityId: entityArg }),
+          ...(ofxAccount === undefined ? {} : { account: ofxAccount }),
+          ...(assetArg === undefined ? {} : { asset: assetArg }),
+          ...(ofxCurrency === undefined ? {} : { currency: ofxCurrency }),
+          ...(accountMap === undefined ? {} : { accountMap }),
+          ...(commodityMap === undefined ? {} : { commodityMap }),
+        })
+        const written = await emit(streamParts(chunks), output, force, io)
+        if (output !== undefined) await write(io.stdout, `Wrote ${format} export to ${written.paths.join(', ')}.\n`)
+        return 0
+      } catch (err) {
+        throw problemError(err)
+      }
     }
 
     return withStore(args, io, async (store) => {

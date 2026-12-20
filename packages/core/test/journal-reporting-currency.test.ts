@@ -134,8 +134,8 @@ describe('reporting currency CSV export', () => {
     expect(cashLine.reporting_asset).toBe(USDC)
 
     // The entry balances: debit sum = credit sum
-    const debitSum = rows.reduce((s, r) => { const v = r.reporting_debit; return s + (v !== undefined && v !== '' ? parseFloat(v) : 0) }, 0)
-    const creditSum = rows.reduce((s, r) => { const v = r.reporting_credit; return s + (v !== undefined && v !== '' ? parseFloat(v) : 0) }, 0)
+    const debitSum = rows.reduce((s, r) => s + ((r.reporting_debit ?? '') !== '' ? parseFloat(r.reporting_debit!) : 0), 0)
+    const creditSum = rows.reduce((s, r) => s + ((r.reporting_credit ?? '') !== '' ? parseFloat(r.reporting_credit!) : 0), 0)
     expect(debitSum).toBeCloseTo(creditSum, 10)
   })
 
