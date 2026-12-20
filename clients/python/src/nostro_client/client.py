@@ -9,6 +9,7 @@ double) can be injected with ``Client(..., opener=...)``.
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -127,6 +128,53 @@ class Client:
             # we want only problem fields in our messages.
             raise ProblemError.from_body(exc.code, problem_body, fallback=f"{method} {path} failed") from None
 
+    def _stream(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: Any = None,
+        chunk_size: int = 65536,
+    ) -> Iterator[bytes]:
+        url = self.base_url + path
+        if params:
+            query: dict[str, Any] = {}
+            for key, value in params.items():
+                if value is None:
+                    continue
+                query[key] = "true" if value is True else "false" if value is False else value
+            encoded = urllib.parse.urlencode(query, doseq=True)
+            if encoded:
+                url += "?" + encoded
+
+        data: bytes | None = None
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Accept": "*/*",
+            "User-Agent": _USER_AGENT,
+        }
+        if body is not None:
+            data = json.dumps(_normalize_amounts(body), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with self.opener.open(request, timeout=self.timeout) as response:
+                while True:
+                    chunk = response.read(chunk_size)
+                    if not chunk:
+                        break
+                    yield chunk
+        except urllib.error.HTTPError as exc:
+            try:
+                problem_body = exc.read()
+            except Exception:
+                problem_body = b""
+            raise ProblemError.from_body(exc.code, problem_body, fallback=f"{method} {path} failed") from None
+        except http.client.IncompleteRead:
+            raise ProblemError(0, "incomplete_download", "The export stream ended before completion.", "Error") from None
+
     def _paginate(self, page_fn: Any, **kwargs: Any) -> Iterator[dict[str, Any]]:
         """Yield rows from every page, feeding ``next`` back in as ``after``."""
         after = kwargs.pop("after", None)
@@ -180,6 +228,7 @@ class Client:
         *,
         after: int | None = None,
         limit: int | None = None,
+        order: str | None = None,
         disposition: str | None = None,
         account: str | None = None,
         entityId: str | None = None,
@@ -190,6 +239,12 @@ class Client:
         toLedger: int | None = None,
         counterparty: str | None = None,
         kind: str | None = None,
+        asset: str | None = None,
+        direction: str | None = None,
+        amount: str | None = None,
+        minAmount: str | None = None,
+        maxAmount: str | None = None,
+        decimals: int | None = None,
     ) -> dict[str, Any]:
         """GET /v1/movements -- one page. ``from_``/``to_`` map to ``from``/``to``."""
         return self._request(
@@ -198,6 +253,7 @@ class Client:
             params={
                 "after": after,
                 "limit": limit,
+                "order": order,
                 "disposition": disposition,
                 "account": account,
                 "entityId": entityId,
@@ -208,6 +264,12 @@ class Client:
                 "toLedger": toLedger,
                 "counterparty": counterparty,
                 "kind": kind,
+                "asset": asset,
+                "direction": direction,
+                "amount": amount,
+                "minAmount": minAmount,
+                "maxAmount": maxAmount,
+                "decimals": decimals,
             },
         )
 
@@ -216,6 +278,7 @@ class Client:
         *,
         after: int | None = None,
         limit: int | None = None,
+        order: str | None = None,
         disposition: str | None = None,
         account: str | None = None,
         entityId: str | None = None,
@@ -226,12 +289,19 @@ class Client:
         toLedger: int | None = None,
         counterparty: str | None = None,
         kind: str | None = None,
+        asset: str | None = None,
+        direction: str | None = None,
+        amount: str | None = None,
+        minAmount: str | None = None,
+        maxAmount: str | None = None,
+        decimals: int | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Iterate over all movements in ingest order, following ``next``."""
         return self._paginate(
             self.list_movements_page,
             after=after,
             limit=limit,
+            order=order,
             disposition=disposition,
             account=account,
             entityId=entityId,
@@ -242,6 +312,12 @@ class Client:
             toLedger=toLedger,
             counterparty=counterparty,
             kind=kind,
+            asset=asset,
+            direction=direction,
+            amount=amount,
+            minAmount=minAmount,
+            maxAmount=maxAmount,
+            decimals=decimals,
         )
 
     def get_movement(self, id: str) -> dict[str, Any]:
@@ -334,14 +410,41 @@ class Client:
         *,
         after: int | None = None,
         limit: int | None = None,
+        order: str | None = None,
         status: str | None = None,
         account: str | None = None,
+        asset: str | None = None,
+        direction: str | None = None,
+        amount: str | None = None,
+        minAmount: str | None = None,
+        maxAmount: str | None = None,
+        decimals: int | None = None,
+        dueFrom: str | None = None,
+        dueTo: str | None = None,
+        overdue: bool | None = None,
+        referencePrefix: str | None = None,
     ) -> dict[str, Any]:
         """GET /v1/expectations -- one page."""
         return self._request(
             "GET",
             "/v1/expectations",
-            params={"after": after, "limit": limit, "status": status, "account": account},
+            params={
+                "after": after,
+                "limit": limit,
+                "order": order,
+                "status": status,
+                "account": account,
+                "asset": asset,
+                "direction": direction,
+                "amount": amount,
+                "minAmount": minAmount,
+                "maxAmount": maxAmount,
+                "decimals": decimals,
+                "dueFrom": dueFrom,
+                "dueTo": dueTo,
+                "overdue": overdue,
+                "referencePrefix": referencePrefix,
+            },
         )
 
     def list_expectations(
@@ -349,12 +452,38 @@ class Client:
         *,
         after: int | None = None,
         limit: int | None = None,
+        order: str | None = None,
         status: str | None = None,
         account: str | None = None,
+        asset: str | None = None,
+        direction: str | None = None,
+        amount: str | None = None,
+        minAmount: str | None = None,
+        maxAmount: str | None = None,
+        decimals: int | None = None,
+        dueFrom: str | None = None,
+        dueTo: str | None = None,
+        overdue: bool | None = None,
+        referencePrefix: str | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Iterate over expectations in creation order, following ``next``."""
         return self._paginate(
-            self.list_expectations_page, after=after, limit=limit, status=status, account=account
+            self.list_expectations_page,
+            after=after,
+            limit=limit,
+            order=order,
+            status=status,
+            account=account,
+            asset=asset,
+            direction=direction,
+            amount=amount,
+            minAmount=minAmount,
+            maxAmount=maxAmount,
+            decimals=decimals,
+            dueFrom=dueFrom,
+            dueTo=dueTo,
+            overdue=overdue,
+            referencePrefix=referencePrefix,
         )
 
     def get_expectation(self, id: str) -> dict[str, Any]:
@@ -449,6 +578,7 @@ class Client:
         *,
         after: int | None = None,
         limit: int | None = None,
+        order: str | None = None,
         status: str | None = None,
         code: str | None = None,
         movementId: str | None = None,
@@ -461,6 +591,7 @@ class Client:
             params={
                 "after": after,
                 "limit": limit,
+                "order": order,
                 "status": status,
                 "code": code,
                 "movementId": movementId,
@@ -473,6 +604,7 @@ class Client:
         *,
         after: int | None = None,
         limit: int | None = None,
+        order: str | None = None,
         status: str | None = None,
         code: str | None = None,
         movementId: str | None = None,
@@ -483,6 +615,7 @@ class Client:
             self.list_exceptions_page,
             after=after,
             limit=limit,
+            order=order,
             status=status,
             code=code,
             movementId=movementId,
@@ -507,6 +640,12 @@ class Client:
     def resolve_exceptions(self, *, mode: str, decisions: list[dict[str, Any]]) -> dict[str, Any]:
         """POST /v1/exceptions/resolve -- decide many exceptions at once."""
         return self._request("POST", "/v1/exceptions/resolve", body={"mode": mode, "decisions": decisions})
+
+    def reverse_allocation(self, id: str, *, reason: str) -> dict[str, Any]:
+        """POST /v1/allocations/{id}/reverse -- undo a live allocation for manual review."""
+        return self._request(
+            "POST", f"/v1/allocations/{urllib.parse.quote(id, safe='')}/reverse", body={"reason": reason}
+        )
 
     # ---- events and rounds -------------------------------------------------
 
@@ -588,6 +727,7 @@ class Client:
         *,
         after: int | None = None,
         limit: int | None = None,
+        order: str | None = None,
         from_: str | None = None,
         to_: str | None = None,
         entityId: str | None = None,
@@ -596,7 +736,7 @@ class Client:
         return self._request(
             "GET",
             "/v1/journal",
-            params={"after": after, "limit": limit, "from": from_, "to": to_, "entityId": entityId},
+            params={"after": after, "limit": limit, "order": order, "from": from_, "to": to_, "entityId": entityId},
         )
 
     def list_journal_entries(
@@ -604,6 +744,7 @@ class Client:
         *,
         after: int | None = None,
         limit: int | None = None,
+        order: str | None = None,
         from_: str | None = None,
         to_: str | None = None,
         entityId: str | None = None,
@@ -613,6 +754,7 @@ class Client:
             self.list_journal_entries_page,
             after=after,
             limit=limit,
+            order=order,
             from_=from_,
             to_=to_,
             entityId=entityId,
@@ -707,4 +849,136 @@ class Client:
             "POST",
             "/v1/chart/move",
             body=_body(**{"from": from_, "to": to_, "note": note, "effectiveAt": effectiveAt}),
+        )
+
+    # ---- entities, openings, operator keys (issue #250) --------------------
+
+    def list_entities(self) -> list[dict[str, Any]]:
+        """GET /v1/entities."""
+        return (self._request("GET", "/v1/entities") or {}).get("data") or []
+
+    def create_entity(self, *, id: str, name: str) -> dict[str, Any]:
+        """POST /v1/entities."""
+        return self._request("POST", "/v1/entities", body={"id": id, "name": name})
+
+    def list_entity_accounts(self, entity_id: str) -> list[dict[str, Any]]:
+        """GET /v1/entities/{id}/accounts."""
+        return (self._request("GET", f"/v1/entities/{urllib.parse.quote(entity_id, safe='')}/accounts") or {}).get("data") or []
+
+    def assign_entity_account(self, entity_id: str, *, account: str, network: str | None = None) -> dict[str, Any]:
+        """POST /v1/entities/{id}/accounts."""
+        return self._request(
+            "POST",
+            f"/v1/entities/{urllib.parse.quote(entity_id, safe='')}/accounts",
+            body=_body(account=account, network=network),
+        )
+
+    def list_openings(
+        self, *, network: str | None = None, account: str | None = None, limit: int | None = None
+    ) -> list[dict[str, Any]]:
+        """GET /v1/openings."""
+        return (
+            self._request("GET", "/v1/openings", params={"network": network, "account": account, "limit": limit}) or {}
+        ).get("data") or []
+
+    def list_operator_keys(self, *, tenant: str | None = None) -> list[dict[str, Any]]:
+        """GET /v1/operator/keys."""
+        return (self._request("GET", "/v1/operator/keys", params={"tenant": tenant}) or {}).get("data") or []
+
+    def create_operator_key(self, *, tenant: str, label: str, scopes: list[str]) -> dict[str, Any]:
+        """POST /v1/operator/keys."""
+        return self._request("POST", "/v1/operator/keys", body={"tenant": tenant, "label": label, "scopes": scopes})
+
+    def revoke_operator_key(self, key_id: str) -> dict[str, Any]:
+        """DELETE /v1/operator/keys/{id}."""
+        return self._request("DELETE", f"/v1/operator/keys/{urllib.parse.quote(key_id, safe='')}")
+
+    # ---- streaming exports (issue #251) ------------------------------------
+
+    def export_accounting(self, format: str, **body: Any) -> Iterator[bytes]:
+        """POST /v1/exports/{format} -- stream an accounting export."""
+        clean = {k: v for k, v in body.items() if v is not None}
+        if "from_" in clean:
+            clean["from"] = clean.pop("from_")
+        if "to_" in clean:
+            clean["to"] = clean.pop("to_")
+        return self._stream("POST", f"/v1/exports/{urllib.parse.quote(format, safe='')}", body=clean)
+
+    def export_movements_csv(self, **params: Any) -> Iterator[bytes]:
+        """GET /v1/movements.csv -- stream movements CSV."""
+        if "from_" in params:
+            params["from"] = params.pop("from_")
+        if "to_" in params:
+            params["to"] = params.pop("to_")
+        return self._stream("GET", "/v1/movements.csv", params=params)
+
+    def export_expectations_csv(self, **params: Any) -> Iterator[bytes]:
+        """GET /v1/expectations.csv -- stream expectations CSV."""
+        return self._stream("GET", "/v1/expectations.csv", params=params)
+
+    def export_exceptions_csv(self, **params: Any) -> Iterator[bytes]:
+        """GET /v1/exceptions.csv -- stream exceptions CSV."""
+        return self._stream("GET", "/v1/exceptions.csv", params=params)
+
+    def export_allocations_csv(
+        self, *, movementId: str | None = None, expectationId: str | None = None
+    ) -> Iterator[bytes]:
+        """GET /v1/allocations.csv -- stream allocations CSV."""
+        return self._stream(
+            "GET", "/v1/allocations.csv", params={"movementId": movementId, "expectationId": expectationId}
+        )
+
+    # ---- audit log (issue #253) --------------------------------------------
+
+    def list_audit_writes_page(
+        self,
+        *,
+        after: int | None = None,
+        limit: int | None = None,
+        order: str | None = None,
+        keyId: str | None = None,
+        subjectId: str | None = None,
+        operationId: str | None = None,
+        from_: str | None = None,
+        to_: str | None = None,
+    ) -> dict[str, Any]:
+        """GET /v1/audit -- one page."""
+        return self._request(
+            "GET",
+            "/v1/audit",
+            params={
+                "after": after,
+                "limit": limit,
+                "order": order,
+                "keyId": keyId,
+                "subjectId": subjectId,
+                "operationId": operationId,
+                "from": from_,
+                "to": to_,
+            },
+        )
+
+    def list_audit_writes(
+        self,
+        *,
+        after: int | None = None,
+        limit: int | None = None,
+        order: str | None = None,
+        keyId: str | None = None,
+        subjectId: str | None = None,
+        operationId: str | None = None,
+        from_: str | None = None,
+        to_: str | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Iterate over API write audit entries, following ``next``."""
+        return self._paginate(
+            self.list_audit_writes_page,
+            after=after,
+            limit=limit,
+            order=order,
+            keyId=keyId,
+            subjectId=subjectId,
+            operationId=operationId,
+            from_=from_,
+            to_=to_,
         )

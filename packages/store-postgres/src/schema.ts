@@ -148,6 +148,7 @@ const EVENT_TYPES = list([
   'expectation.partially_paid',
   'expectation.settled',
   'expectation.cancelled',
+  'allocation.reversed',
   'expectation.amended',
   'exception.opened',
   'exception.resolved',
@@ -915,6 +916,78 @@ export const MIGRATIONS: readonly ((s: string) => string)[] = [
       END IF;
       RAISE EXCEPTION 'the event log is append-only' USING ERRCODE = 'check_violation';
     END $$;
+  `,
+  // Tenant-scoped keyset pages must not scan other tenants' sequence rows.
+  (s) => `
+    CREATE INDEX IF NOT EXISTS movements_tenant_seq ON ${s}.movements (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS expectations_tenant_seq ON ${s}.expectations (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS exceptions_tenant_seq ON ${s}.exceptions (tenant_id, seq);
+    CREATE INDEX IF NOT EXISTS journal_entries_tenant_seq ON ${s}.journal_entries (tenant_id, seq);
+  `,
+  (s) => `
+    UPDATE ${s}.exceptions x SET evidence = jsonb_set(x.evidence::jsonb, '{expiresAt}',
+      coalesce(to_jsonb(to_char(e.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')), 'null'::jsonb))::json
+      FROM ${s}.expectations e WHERE x.code = 'EXPECTATION_EXPIRED'
+      AND e.tenant_id = x.tenant_id AND e.id = x.expectation_id;
+    DROP INDEX ${s}.exceptions_expiry_once;
+    CREATE UNIQUE INDEX exceptions_expiry_once ON ${s}.exceptions (tenant_id, expectation_id)
+      WHERE code = 'EXPECTATION_EXPIRED' AND status = 'open';
+    CREATE INDEX IF NOT EXISTS expectations_expiry ON ${s}.expectations (tenant_id, status, expires_at);
+  `,
+  (s) => `
+    ALTER TABLE ${s}.expectations ADD COLUMN IF NOT EXISTS schedule_id TEXT;
+    ALTER TABLE ${s}.expectations ADD COLUMN IF NOT EXISTS schedule_period TEXT;
+    ALTER TABLE ${s}.schedules ADD COLUMN IF NOT EXISTS due_after_days INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ${s}.schedules ADD COLUMN IF NOT EXISTS expires_after_days INTEGER;
+    ALTER TABLE ${s}.schedules ADD COLUMN IF NOT EXISTS generated_through timestamptz;
+    UPDATE ${s}.expectations SET schedule_id = metadata->>'scheduleId', schedule_period = metadata->>'schedulePeriod';
+  `,
+  (s) => `
+    ALTER TABLE ${s}.allocations ADD COLUMN IF NOT EXISTS reversed_at timestamptz,
+      ADD COLUMN IF NOT EXISTS reversal_reason text;
+    ALTER TABLE ${s}.allocations DROP CONSTRAINT IF EXISTS allocations_unique;
+    CREATE UNIQUE INDEX IF NOT EXISTS allocations_unique ON ${s}.allocations (movement_id, expectation_id) WHERE reversed_at IS NULL;
+    ALTER TABLE ${s}.events DROP CONSTRAINT IF EXISTS events_type_check;
+    ALTER TABLE ${s}.events ADD CONSTRAINT events_type_check CHECK (type IN (${EVENT_TYPES}));
+  `,
+  // Query indexes for movements (asset, seq) and expectations (due_at), plus append-only api_writes audit table.
+  (s) => `
+    CREATE INDEX movements_tenant_asset_seq ON ${s}.movements (tenant_id, asset, seq);
+    CREATE INDEX expectations_tenant_due_at ON ${s}.expectations (tenant_id, due_at);
+
+    CREATE TABLE ${s}.api_writes (
+      seq          bigserial PRIMARY KEY,
+      request_id   text NOT NULL,
+      phase        text NOT NULL CHECK (phase IN ('started', 'finished')),
+      tenant_id    text NOT NULL,
+      occurred_at  timestamptz NOT NULL,
+      key_id       text NOT NULL,
+      key_label    text,
+      method       text NOT NULL CHECK (method IN ('POST', 'DELETE')),
+      operation_id text NOT NULL,
+      subject_id   text,
+      body_sha256  text,
+      status_code  integer,
+      problem_code text
+    );
+    CREATE INDEX api_writes_tenant_seq ON ${s}.api_writes (tenant_id, seq);
+    CREATE INDEX api_writes_tenant_request ON ${s}.api_writes (tenant_id, request_id);
+    CREATE INDEX api_writes_tenant_key ON ${s}.api_writes (tenant_id, key_id, seq);
+    CREATE INDEX api_writes_tenant_subject ON ${s}.api_writes (tenant_id, subject_id, seq);
+    CREATE INDEX api_writes_tenant_operation ON ${s}.api_writes (tenant_id, operation_id, seq);
+
+    CREATE OR REPLACE FUNCTION ${s}.api_writes_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'DELETE' AND TG_LEVEL = 'ROW'
+         AND NULLIF(current_setting('nostro.tenant_removal', true), '') = OLD.tenant_id THEN
+        RETURN OLD;
+      END IF;
+      RAISE EXCEPTION 'api_writes is append-only' USING ERRCODE = 'check_violation';
+    END $$;
+    CREATE TRIGGER api_writes_no_update BEFORE UPDATE ON ${s}.api_writes
+      FOR EACH ROW EXECUTE FUNCTION ${s}.api_writes_append_only();
+    CREATE TRIGGER api_writes_no_delete BEFORE DELETE ON ${s}.api_writes
+      FOR EACH ROW EXECUTE FUNCTION ${s}.api_writes_append_only();
   `,
 ]
 

@@ -4,17 +4,17 @@
  */
 import { describe, expect, it } from 'vitest'
 import { MemoryStore } from '@nostro-labs/nostro'
-import { SCOPES, type Scope, apiKeys, buildOpenApi, createServer } from '../src/index.js'
+import { ALL_SCOPES, type Scope, apiKeys, buildOpenApi, createServer } from '../src/index.js'
 
 const keyFor = (name: string) => `${name}-`.padEnd(40, 'k')
-const ONLY = Object.fromEntries(SCOPES.map((s) => [s, keyFor(`only-${s}`)])) as Record<Scope, string>
-const ALL_BUT = Object.fromEntries(SCOPES.map((s) => [s, keyFor(`but-${s}`)])) as Record<Scope, string>
+const ONLY = Object.fromEntries(ALL_SCOPES.map((s) => [s, keyFor(`only-${s}`)])) as Record<Scope, string>
+const ALL_BUT = Object.fromEntries(ALL_SCOPES.map((s) => [s, keyFor(`but-${s}`)])) as Record<Scope, string>
 
 function grants() {
   const out: Record<string, { tenant: string; scopes: Scope[] }> = {}
-  for (const s of SCOPES) {
+  for (const s of ALL_SCOPES) {
     out[ONLY[s]] = { tenant: 'acme', scopes: [s] }
-    out[ALL_BUT[s]] = { tenant: 'acme', scopes: SCOPES.filter((x) => x !== s) }
+    out[ALL_BUT[s]] = { tenant: 'acme', scopes: ALL_SCOPES.filter((x) => x !== s) }
   }
   return out
 }

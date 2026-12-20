@@ -5,6 +5,16 @@ const USDC = 'USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN'
 const create = ['schedule', 'create', 'RENT-{period}', '--account', A, '--amount', '1250.5', '--cadence', 'monthly:28', '--start-at', '2026-02-01']
 
 describe('nostro schedule', () => {
+  it('accepts a recurring memo, payers and relative dates', async () => {
+    const args = create.map(v => v === 'monthly:28' ? 'monthly:31' : v)
+    const result = await nostro(await migrated(), [...args, '--memo', 'SUB-42', '--payers', A,
+      '--due-after-days', '2', '--expires-after-days', '8', '--json'])
+    expect(result.code, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      memo: { type: 'text', value: 'SUB-42' }, payers: [A], dueAfterDays: 2, expiresAfterDays: 8,
+    })
+  })
+
   it('creates, lists and ends schedules', async () => {
     const cwd = await migrated()
     const made = await nostro(cwd, create)
@@ -45,7 +55,7 @@ describe('nostro schedule', () => {
       [replace('--amount', '1.00000001'), '--amount'],
       [replace('--cadence', 'yearly'), '--cadence must be'],
       [replace('--cadence', 'weekly:7'), '0-6'],
-      [replace('--cadence', 'monthly:31'), '1-28'],
+      [replace('--cadence', 'monthly:32'), '1-31'],
       [[...create, '--asset', 'USDC'], '--asset must be'],
       [[...create, '--direction', 'sideways'], '--direction must be'],
       [[...create, '--active-only'], '--active-only does not apply to schedule create'],

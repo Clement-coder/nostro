@@ -13,6 +13,63 @@
           "data": {
             "additionalProperties": false,
             "properties": {
+              "allocation": {
+                "$ref": "#/components/schemas/ReversedAllocation"
+              },
+              "expectation": {
+                "$ref": "#/components/schemas/Expectation"
+              },
+              "movement": {
+                "$ref": "#/components/schemas/Movement"
+              }
+            },
+            "required": [
+              "allocation",
+              "expectation",
+              "movement"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "subjectId": {
+            "type": "string"
+          },
+          "type": {
+            "const": "allocation.reversed"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "type",
+          "subjectId",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
+      },
+      "schema": "AllocationReversedEvent",
+      "signatureHeader": "Nostro-Signature",
+      "type": "allocation.reversed"
+    },
+    {
+      "eventIdHeader": "Nostro-Event-Id",
+      "eventTypeHeader": "Nostro-Event-Type",
+      "payloadShape": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {
               "exception": {
                 "$ref": "#/components/schemas/Exception"
               }

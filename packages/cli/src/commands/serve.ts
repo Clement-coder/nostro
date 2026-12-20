@@ -1,3 +1,4 @@
+import { rematch } from '@nostro-labs/nostro'
 import { readFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { resolve } from 'node:path'
@@ -397,6 +398,8 @@ async function syncRound(
   const streams = accounts.length === 0 ? [] : await syncAll({ store, tenantId: id, accounts, sources: [...sources] })
   if (streams.length > 0) await recordSync(store, id, net, streams)
   const totals = await reconcileAll(store, id, 100)
+  const retried = await rematch({ store, tenantId: id, limit: 100 })
+  if (retried.allocated + retried.partial) await line(io.stdout, id, 'Rematched ' + (retried.allocated + retried.partial) + ' movement(s).')
   const inserted = streams.reduce((n, s) => n + s.inserted, 0)
   if (inserted > 0 || totals.decided > 0) {
     await line(io.stdout, id, `synced ${inserted} new movement(s), decided ${totals.decided}.`)

@@ -76,6 +76,11 @@ export interface MovementQuery {
   readonly entityId?: string
   readonly counterparty?: string
   readonly kind?: MovementKind
+  readonly asset?: AssetId
+  readonly direction?: Direction
+  readonly amount?: Money
+  readonly minAmount?: Money
+  readonly maxAmount?: Money
   /** Inclusive lower bound for ledger. */
   readonly fromLedger?: number
   /** Exclusive upper bound for ledger. */
@@ -84,8 +89,9 @@ export interface MovementQuery {
   readonly occurredFrom?: Date
   /** Occurred strictly before this instant. */
   readonly occurredBefore?: Date
-  /** Return movements with `seq` greater than this; for paging in ingest order. */
+  /** Return movements with `seq` greater than this (or less than this when `order` is `'desc'`). */
   readonly afterSeq?: number
+  readonly order?: 'asc' | 'desc'
   readonly limit?: number
 }
 
@@ -97,20 +103,33 @@ export interface AccountOpeningQuery {
 }
 
 export interface ExpectationQuery {
+  /** Inclusive upper bound. Excludes expectations without an expiry. */
+  readonly expiresBefore?: Date
   readonly tenantId: string
   /** Restrict to these ids; an empty list matches no expectations. */
   readonly ids?: readonly string[]
   readonly account?: string
   readonly asset?: AssetId
   readonly direction?: Direction
+  readonly amount?: Money
+  readonly minAmount?: Money
+  readonly maxAmount?: Money
+  readonly dueFrom?: Date
+  readonly dueTo?: Date
+  /** When set, return only open or partially_paid expectations with `dueAt < overdueBefore`. */
+  readonly overdueBefore?: Date
+  readonly referencePrefix?: string
   readonly status?: readonly ExpectationStatus[]
   readonly muxedId?: bigint
-  /** Return expectations with `seq` greater than this; for paging in creation order. */
+  /** Return expectations with `seq` greater than this (or less than this when `order` is `'desc'`). */
   readonly afterSeq?: number
+  readonly order?: 'asc' | 'desc'
   readonly limit?: number
 }
 
 export interface AllocationQuery {
+  readonly id?: string
+  readonly includeReversed?: boolean
   readonly tenantId: string
   readonly movementId?: string
   readonly movementIds?: readonly string[]
@@ -133,8 +152,9 @@ export interface ExceptionQuery {
   readonly movementIds?: readonly string[]
   readonly expectationId?: string
   readonly expectationIds?: readonly string[]
-  /** Return exceptions with `seq` greater than this; for paging in opening order. */
+  /** Return exceptions with `seq` greater than this (or less than this when `order` is `'desc'`). */
   readonly afterSeq?: number
+  readonly order?: 'asc' | 'desc'
   readonly limit?: number
 }
 
@@ -214,6 +234,55 @@ export interface NewApiKeyRow {
   readonly createdAt: Date
 }
 
+export type ApiWritePhase = 'started' | 'finished'
+
+export interface NewApiWriteRow {
+  readonly requestId: string
+  readonly phase: ApiWritePhase
+  readonly tenantId: string
+  readonly occurredAt: Date
+  readonly keyId: string
+  readonly keyLabel: string | null
+  readonly method: 'POST' | 'DELETE'
+  readonly operationId: string
+  readonly subjectId: string | null
+  readonly bodySha256: string | null
+  readonly statusCode: number | null
+  readonly problemCode: string | null
+}
+
+export interface ApiWriteRow extends NewApiWriteRow {
+  readonly seq: number
+}
+
+export interface ApiWriteAuditEntry {
+  readonly seq: number
+  readonly requestId: string
+  readonly tenantId: string
+  readonly startedAt: Date
+  readonly finishedAt: Date | null
+  readonly keyId: string
+  readonly keyLabel: string | null
+  readonly method: 'POST' | 'DELETE'
+  readonly operationId: string
+  readonly subjectId: string | null
+  readonly bodySha256: string | null
+  readonly statusCode: number | null
+  readonly problemCode: string | null
+}
+
+export interface ApiWriteQuery {
+  readonly tenantId: string
+  readonly keyId?: string
+  readonly subjectId?: string
+  readonly operationId?: string
+  readonly from?: Date
+  readonly to?: Date
+  readonly afterSeq?: number
+  readonly order?: 'asc' | 'desc'
+  readonly limit?: number
+}
+
 /** An account the tenant's worker syncs: from the config file (`config`) or added through the API. */
 export interface WatchedAccountRow {
   readonly tenantId: string
@@ -242,6 +311,8 @@ export interface SyncStateRow {
 
 /** Read access. Every lookup is scoped by tenant; ids from another tenant read as absent. */
 export interface StoreReader extends JournalReader {
+  /** Read the private rematch position and latest invoice event in one round trip. */
+  rematchWindow(key: CursorKey): Promise<{ position: number | null; latest: number; pruned: number }>
   getEntity(tenantId: string, id: string): Promise<Entity | null>
   listEntities(query: EntityQuery): Promise<Entity[]>
   getAccountEntity(tenantId: string, network: string, account: string): Promise<AccountEntity | null>
@@ -298,6 +369,8 @@ export interface StoreReader extends JournalReader {
   listDeliveryConsumers(tenantId: string): Promise<string[]>
   /** Rewind audit records, newest first. */
   listRewinds(query: RewindQuery): Promise<Rewind[]>
+  /** API write audit entries, joining started and finished rows per request. */
+  listApiWrites(query: ApiWriteQuery): Promise<ApiWriteAuditEntry[]>
 }
 
 /**
@@ -312,6 +385,10 @@ export interface StoreReader extends JournalReader {
  * default isolation level.
  */
 export interface StoreTx extends StoreReader, JournalTx {
+  /** Lock the invoice before checking its state for a write. */
+  getExpectation(tenantId: string, id: string, lock?: boolean): Promise<Expectation | null>
+  /** Lock the movement and invoice, mark the live allocation reversed and recompute invoice status. */
+  reverseAllocation(tenantId: string, allocationId: string, reason: string): Promise<Allocation>
   insertEntity(entity: NewEntity): Promise<Entity>
   assignAccountEntity(assignment: NewAccountEntity): Promise<AccountEntity>
   linkInternalTransfer(link: NewInternalTransferLink): Promise<InternalTransferLink>
@@ -358,6 +435,8 @@ export interface StoreTx extends StoreReader, JournalTx {
   revokeApiKey(id: string, at: Date): Promise<ApiKeyRow>
   /** Record that each key was used at its time, keeping the latest per key. Unknown ids are ignored. */
   recordApiKeyUse(uses: readonly { readonly id: string; readonly at: Date }[]): Promise<void>
+  /** Append one API write audit row (`started` or `finished`). */
+  insertApiWrite(row: NewApiWriteRow): Promise<ApiWriteRow>
 
   /** Add a watched account. Idempotent: an account already watched keeps its original row. */
   addWatchedAccount(row: WatchedAccountRow): Promise<WatchedAccountRow>
@@ -384,6 +463,7 @@ export interface StoreTx extends StoreReader, JournalTx {
   /** Insert multiple expectations atomically. One invalid item fails the whole batch and names its index. */
   insertExpectations(batch: readonly NewExpectation[]): Promise<Expectation[]>
   insertSchedule(schedule: NewSchedule): Promise<Schedule>
+  advanceSchedule(tenantId: string, id: string, through: Date): Promise<boolean>
   endSchedule(tenantId: string, id: string, endedAt: Date): Promise<Schedule>
 
   /**
@@ -425,8 +505,9 @@ export interface JournalQuery {
   readonly account?: string
   /** Filter entries with at least one line on this entity. */
   readonly entityId?: string
-  /** Entries with `seq` greater than this, for paging in posting order. */
+  /** Entries with `seq` greater than this (or less than this when `order` is `'desc'`). */
   readonly afterSeq?: number
+  readonly order?: 'asc' | 'desc'
   /** Effective on or after this instant. */
   readonly effectiveFrom?: Date
   /** Effective strictly before this instant. */
@@ -523,6 +604,7 @@ export interface MigratableStore extends Store {
 }
 
 export type ConstraintName =
+  | 'allocation_reversal'
   | 'allocation_unique'
   | 'allocation_asset'
   | 'allocation_direction'
@@ -572,7 +654,7 @@ export class StoreError extends Error {
 
 export class NotFoundError extends StoreError {
   constructor(
-    public readonly entity: 'movement' | 'expectation' | 'exception' | 'account_opening' | 'entity' | 'account_entity' | 'internal_transfer_link' | 'api_key',
+    public readonly entity: 'allocation' | 'movement' | 'expectation' | 'exception' | 'account_opening' | 'entity' | 'account_entity' | 'internal_transfer_link' | 'api_key',
     public readonly id: string,
   ) {
     super('NOT_FOUND', `${entity} ${id} not found`)

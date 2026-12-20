@@ -374,3 +374,26 @@ export async function decideExceptions(options: {
   }
   return { mode, applied, errors, results }
 }
+
+export async function reverseAllocation(options: PostOptions & {
+  store: Store; tenantId: string; allocationId: string; reason: string
+}): Promise<Allocation> {
+  const { store, tenantId, allocationId, reason } = options
+  return store.transaction(async tx => {
+    const reversed = await tx.reverseAllocation(tenantId, allocationId, reason)
+    const { movementId } = reversed
+    const movement = (await tx.getMovement(tenantId, movementId))!
+    const live = await tx.listAllocations({ tenantId, movementId })
+    const amount = movement.amount.subtract(sumAmounts(live.map(a => a.amount), movement.amount))
+    for (const x of await tx.listExceptions({ tenantId, movementId, status: 'open' })) {
+      await tx.resolveException(tenantId, x.id, { status: 'resolved', note: 'Allocation reversed: ' + reason })
+    }
+    await tx.openException({
+      tenantId, movementId, code: 'PARTIAL_UNRESOLVED', account: movement.account, amount,
+      detail: 'Allocation reversed: ' + reason, evidence: { allocationId, reason },
+    })
+    await tx.setDisposition(tenantId, movementId, live.length ? 'partial' : 'exception')
+    await postMovement(tx, tenantId, movementId, options)
+    return reversed
+  })
+}

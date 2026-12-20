@@ -171,7 +171,7 @@ function serializeRecord(record: DumpRecord): unknown {
         lastErrorAt: record.data.lastErrorAt?.toISOString() ?? null,
       }
     case 'schedule':
-      return scheduleJson(record.data)
+      return { ...scheduleJson(record.data), generatedThrough: record.data.generatedThrough?.toISOString() ?? null }
     case 'expectation':
       return { ...expectationJson(record.data), fingerprintSuffix: record.data.fingerprintSuffix?.toString() ?? null }
     case 'movement':
@@ -314,7 +314,7 @@ function deserializeRecord(kind: DumpRecordType, raw: any, tenantId: string): Du
         },
       }
     case 'schedule':
-      return { kind, data: scheduleFromJson(raw, tenantId) }
+      return { kind, data: { ...scheduleFromJson(raw, tenantId), generatedThrough: raw.generatedThrough ? new Date(raw.generatedThrough) : null } }
     case 'expectation': {
       const exp = expectationFromJson(raw, tenantId)
       return {

@@ -11,7 +11,6 @@
  */
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import type { NewMovement } from '../src/index.js'
 import {
   JOURNAL_CSV_COLUMNS,
   JOURNAL_CSV_REPORTING_COLUMNS,
@@ -20,7 +19,6 @@ import {
   NATIVE,
   asset,
   journalCsv,
-  journalCsvRows,
   journalQuickBooksRows,
   journalXeroRows,
   reconcile,
@@ -136,8 +134,8 @@ describe('reporting currency CSV export', () => {
     expect(cashLine.reporting_asset).toBe(USDC)
 
     // The entry balances: debit sum = credit sum
-    const debitSum = rows.reduce((s, r) => s + (r.reporting_debit !== '' ? parseFloat(r.reporting_debit) : 0), 0)
-    const creditSum = rows.reduce((s, r) => s + (r.reporting_credit !== '' ? parseFloat(r.reporting_credit) : 0), 0)
+    const debitSum = rows.reduce((s, r) => s + ((r.reporting_debit ?? '') !== '' ? parseFloat(r.reporting_debit!) : 0), 0)
+    const creditSum = rows.reduce((s, r) => s + ((r.reporting_credit ?? '') !== '' ? parseFloat(r.reporting_credit!) : 0), 0)
     expect(debitSum).toBeCloseTo(creditSum, 10)
   })
 

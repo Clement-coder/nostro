@@ -1,4 +1,5 @@
-import { COMMON, flag, integer, positionals, tenant } from '../args.js'
+import { rematch } from '@nostro-labs/nostro'
+import { UsageError, COMMON, flag, integer, positionals, tenant } from '../args.js'
 import type { Command } from '../command.js'
 import { COMMON_HELP, withStore } from '../command.js'
 import { clean, json, write } from '../io.js'
@@ -14,15 +15,23 @@ to the journal in the same transaction. Runs until nothing is pending. Safe to r
 another reconcile: each movement is decided once.
 
 Options:
+  --rematch           Retry waiting payments after invoice creation or amendment
+  --all               With --rematch, scan the entire open queue once
   --batch <n>         Movements per round (default 100)
 ${COMMON_HELP}`,
-  options: { ...COMMON, batch: { type: 'string' } },
+  options: { ...COMMON, rematch: { type: 'boolean' }, all: { type: 'boolean' }, batch: { type: 'string' } },
   async run(args, io) {
     positionals(args, 0)
     const tenantId = tenant(args, io)
     const limit = integer(args, 'batch', 100, 1, 10_000)
 
-    const { exceptions, errors, ...totals } = await withStore(args, io, (store) => reconcileAll(store, tenantId, limit, io.signal))
+    if (flag(args, 'all') && !flag(args, 'rematch')) throw new UsageError('--all requires --rematch')
+    const { exceptions, errors, ...totals } = await withStore(args, io, async store => {
+      const result = await reconcileAll(store, tenantId, limit, io.signal)
+      if (!flag(args, 'rematch') || io.signal?.aborted) return { ...result, rematched: undefined }
+      const rematched = await rematch({ store, tenantId, limit, all: flag(args, 'all') })
+      return { ...result, rematched }
+    })
 
     if (io.signal?.aborted === true) return 130
     const failed = errors.size > 0
@@ -32,6 +41,10 @@ ${COMMON_HELP}`,
       return failed ? 1 : 0
     }
 
+    if (totals.rematched) {
+      await write(io.stdout, 'Rematched ' + (totals.rematched.allocated + totals.rematched.partial) + ' movement(s).\n')
+      if (!totals.decided && !failed) return 0
+    }
     const raised = Object.values(exceptions).reduce((n, c) => n + c, 0)
     if (totals.decided === 0 && !failed) {
       await write(io.stdout, 'Nothing to reconcile: no movement is pending.\n')
