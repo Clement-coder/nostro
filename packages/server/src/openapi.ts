@@ -533,6 +533,7 @@ export function buildOpenApi() {
           parameters: [
             { name: 'asOf', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Balance as of this instant; omit for all-time.' },
             { name: 'entityId', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 100 }, description: 'Only lines belonging to this entity.' },
+            { name: 'consolidated', in: 'query', required: false, schema: { type: 'string', enum: ['true', 'false'] }, description: 'Eliminate matched due-to/due-from amounts between entities of the tenant; cannot be combined with entityId.' },
           ],
           responses: { '200': ok('TrialBalanceReport'), ...errors },
         },
@@ -563,8 +564,24 @@ export function buildOpenApi() {
           parameters: [
             { name: 'asOf', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Balance as of this instant; omit for all-time.' },
             { name: 'entityId', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 100 }, description: 'Only lines belonging to this entity.' },
+            { name: 'consolidated', in: 'query', required: false, schema: { type: 'string', enum: ['true', 'false'] }, description: 'Eliminate matched due-to/due-from amounts between entities of the tenant; cannot be combined with entityId.' },
           ],
           responses: { '200': ok('BalanceSheetReport'), ...errors },
+        },
+      },
+      '/v1/reports/intercompany': {
+        get: {
+          operationId: 'intercompanyReport',
+          summary: 'Balances between entities of the tenant, pair by pair',
+          description:
+            'One row per pair of entities and asset: what the first paid the second, what came back, the net, and who owes it. ' +
+            'Entity "none" holds wallets that were never assigned an entity. `agreed` is false when a transfer is posted on only one side ' +
+            '(typically because the other period was closed) or the two sides state different amounts; treat the net as needing review. ' +
+            'Amounts are exact decimal strings.',
+          parameters: [
+            { name: 'asOf', in: 'query', required: false, schema: { type: 'string', format: 'date-time' }, description: 'Only legs effective before this instant count; omit for everything posted.' },
+          ],
+          responses: { '200': ok('IntercompanyReport'), ...errors },
         },
       },
       '/v1/reports/income': {
@@ -789,9 +806,11 @@ export function buildOpenApi() {
         },
         TrialBalanceReport: {
           type: 'object',
-          required: ['balanced', 'assetTotals', 'lines'],
+          required: ['balanced', 'consolidated', 'eliminations', 'assetTotals', 'lines'],
           properties: {
             balanced: { type: 'boolean' },
+            consolidated: { type: 'boolean', description: 'True when matched intercompany amounts were removed.' },
+            eliminations: { type: 'array', items: { $ref: '#/components/schemas/ConsolidationElimination' } },
             assetTotals: {
               type: 'array',
               items: {
@@ -848,10 +867,12 @@ export function buildOpenApi() {
         },
         BalanceSheetReport: {
           type: 'object',
-          required: ['asOf', 'balanced', 'currentEarnings', 'sections'],
+          required: ['asOf', 'balanced', 'consolidated', 'eliminations', 'currentEarnings', 'sections'],
           properties: {
             asOf: { anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }] },
             balanced: { type: 'boolean' },
+            consolidated: { type: 'boolean', description: 'True when matched intercompany amounts were removed.' },
+            eliminations: { type: 'array', items: { $ref: '#/components/schemas/ConsolidationElimination' } },
             currentEarnings: {
               type: 'array',
               items: {
@@ -888,6 +909,41 @@ export function buildOpenApi() {
                 properties: { asset: { type: 'string' }, amount: { type: 'string', description: 'Positive = profit.' } },
               },
             },
+          },
+        },
+        ConsolidationElimination: {
+          type: 'object',
+          required: ['account', 'asset', 'role', 'removed'],
+          properties: {
+            account: { type: 'string', description: 'The account the matched intercompany amount was removed from.' },
+            asset: { type: 'string' },
+            role: { enum: ['due_from', 'due_to'] },
+            removed: { type: 'string', description: 'Decimal string removed from this account\'s balance.' },
+          },
+        },
+        IntercompanyPairRow: {
+          type: 'object',
+          required: ['entityA', 'entityB', 'nameA', 'nameB', 'asset', 'paidAToB', 'paidBToA', 'net', 'owedBy', 'agreed'],
+          properties: {
+            entityA: { type: 'string', description: 'First entity id, or "none" for wallets never assigned.' },
+            entityB: { type: 'string', description: 'Second entity id, or "none".' },
+            nameA: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+            nameB: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+            asset: { type: 'string' },
+            paidAToB: { type: 'string', description: 'Decimal string the first entity paid the second.' },
+            paidBToA: { type: 'string', description: 'Decimal string the second entity paid the first.' },
+            net: { type: 'string', description: 'paidAToB − paidBToA; positive means the second entity owes the first.' },
+            owedBy: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'The entity that owes the net amount, or null when it nets to zero.' },
+            agreed: { type: 'boolean', description: 'False when the pair\'s two sides disagree; review before trusting the net.' },
+          },
+        },
+        IntercompanyReport: {
+          type: 'object',
+          required: ['asOf', 'agreed', 'rows'],
+          properties: {
+            asOf: { anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }] },
+            agreed: { type: 'boolean', description: 'True when every pair agrees.' },
+            rows: { type: 'array', items: { $ref: '#/components/schemas/IntercompanyPairRow' } },
           },
         },
         MoveAccountResult: {

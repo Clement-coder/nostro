@@ -172,7 +172,7 @@
                 "name": "BalanceSheetParams"
               },
               {
-                "declaration": "export interface BalanceSheetReport { readonly balanced: boolean; }",
+                "declaration": "export interface BalanceSheetReport { readonly balanced: boolean; readonly consolidated?: boolean; readonly eliminations?: readonly ConsolidationElimination[]; }",
                 "kind": [
                   "interface"
                 ],
@@ -212,6 +212,13 @@
                   "interface"
                 ],
                 "name": "ClientOptions"
+              },
+              {
+                "declaration": "export interface ConsolidationElimination { readonly account: string; readonly asset: string; readonly role: 'due_from' | 'due_to'; readonly removed: string; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "ConsolidationElimination"
               },
               {
                 "declaration": "export interface ConsumerStatus { readonly tenantId: string; readonly consumer: string; /** The saved position: read it, then pass it as `expectedSeq` to a replay. */ readonly position: number; readonly latestSeq: number; readonly lag: number; }",
@@ -387,6 +394,27 @@
                   "interface"
                 ],
                 "name": "IncomeStatementReport"
+              },
+              {
+                "declaration": "export interface IntercompanyPairRow { readonly entityA: string; readonly entityB: string; readonly nameA: string | null; readonly nameB: string | null; readonly asset: string; readonly paidAToB: string; readonly paidBToA: string; readonly net: string; readonly owedBy: string | null; readonly agreed: boolean; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "IntercompanyPairRow"
+              },
+              {
+                "declaration": "export interface IntercompanyParams { readonly asOf?: string; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "IntercompanyParams"
+              },
+              {
+                "declaration": "export interface IntercompanyReport { readonly asOf: string | null; readonly agreed: boolean; readonly rows: readonly IntercompanyPairRow[]; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "IntercompanyReport"
               },
               {
                 "declaration": "export interface JournalCsvParams { readonly from?: string; readonly to?: string; readonly entityId?: string; }",
@@ -698,14 +726,14 @@
                 "name": "ScheduleJson"
               },
               {
-                "declaration": "export interface TrialBalanceParams { readonly asOf?: string; readonly entityId?: string; }",
+                "declaration": "export interface TrialBalanceParams { readonly asOf?: string; readonly entityId?: string; readonly consolidated?: 'true' | 'false'; }",
                 "kind": [
                   "interface"
                 ],
                 "name": "TrialBalanceParams"
               },
               {
-                "declaration": "export interface TrialBalanceReport { readonly balanced: boolean; }",
+                "declaration": "export interface TrialBalanceReport { readonly balanced: boolean; readonly consolidated?: boolean; readonly eliminations?: readonly ConsolidationElimination[]; }",
                 "kind": [
                   "interface"
                 ],
@@ -1018,6 +1046,13 @@
                 "kind": [
                   "function"
                 ],
+                "name": "assertNotEntityScoped",
+                "type": "(entityId: string | undefined, consolidated: boolean | undefined) => void"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
                 "name": "assertStorableText",
                 "type": "(field: string, value: string) => void"
               },
@@ -1162,14 +1197,14 @@
                 "type": "(options: BalanceSheetOptions) => Promise<BalanceSheetReport>"
               },
               {
-                "declaration": "export interface BalanceSheetOptions { readonly store: Store; readonly tenantId: string; readonly entityId?: string; /** Balance as of this instant. Omit for all-time. */ readonly asOf?: Date; /** * Explicit kind map for account codes without a standard prefix. * Codes that have a standard prefix (assets:, liabilities:, etc.) do not * need an entry here. */ readonly kindMap?: AccountKindMap; }",
+                "declaration": "export interface BalanceSheetOptions { readonly store: Store; readonly tenantId: string; readonly entityId?: string; /** Balance as of this instant. Omit for all-time. */ readonly asOf?: Date; /** * Remove matching `due_from`/`due_to` amounts between entities of the * tenant (issue #218). Cannot be combined with `entityId`. */ readonly consolidated?: boolean; /** * Explicit kind map for account codes without a standard prefix. * Codes that have a standard prefix (assets:, liabilities:, etc.) do not * need an entry here. */ readonly kindMap?: AccountKindMap; }",
                 "kind": [
                   "interface"
                 ],
                 "name": "BalanceSheetOptions"
               },
               {
-                "declaration": "export interface BalanceSheetReport { readonly asOf: Date | null; readonly sections: readonly BalanceSheetSection[]; /** * Current earnings per asset (income − expenses, positive = profit). * This is a computed line, not from an equity account, since nostro does * not close income/expense to equity. */ readonly currentEarnings: readonly { readonly asset: string; readonly amount: bigint; readonly decimals: number; }[]; /** * Whether the sheet balances per asset: * assets = liabilities + equity + currentEarnings (after sign conventions). */ readonly balanced: boolean; }",
+                "declaration": "export interface BalanceSheetReport { readonly asOf: Date | null; readonly sections: readonly BalanceSheetSection[]; /** * Current earnings per asset (income − expenses, positive = profit). * This is a computed line, not from an equity account, since nostro does * not close income/expense to equity. */ readonly currentEarnings: readonly { readonly asset: string; readonly amount: bigint; readonly decimals: number; }[]; /** * Whether the sheet balances per asset: * assets = liabilities + equity + currentEarnings (after sign conventions). */ readonly balanced: boolean; /** Whether matching intercompany amounts were removed (issue #218). */ readonly consolidated: boolean; /** Intercompany amounts removed by consolidation; empty unless `consolidated`. */ readonly eliminations: readonly ConsolidationElimination[]; }",
                 "kind": [
                   "interface"
                 ],
@@ -1385,6 +1420,13 @@
                 ],
                 "name": "compareSchemaManifest",
                 "type": "(expected: SchemaManifest, actual: SchemaManifest) => SchemaCheckResult"
+              },
+              {
+                "declaration": "export interface ConsolidationElimination { readonly account: string; readonly asset: string; readonly role: Extract<LineRole, 'due_from' | 'due_to'>; readonly decimals: number; /** Raw amount removed from this account's balance. */ readonly removed: bigint; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "ConsolidationElimination"
               },
               {
                 "kind": [
@@ -1891,6 +1933,14 @@
                   "interface"
                 ],
                 "name": "DumpTenantOptions"
+              },
+              {
+                "kind": [
+                  "variable",
+                  "variable"
+                ],
+                "name": "eliminationJson",
+                "type": "(e: ConsolidationElimination) => { account: string; asset: string; role: \"due_from\" | \"due_to\"; removed: string; }"
               },
               {
                 "kind": [
@@ -2573,6 +2623,50 @@
                   "interface"
                 ],
                 "name": "InsertMovementsResult"
+              },
+              {
+                "declaration": "export interface IntercompanyOptions { readonly store: Store; readonly tenantId: string; /** Only legs effective before this instant count. Omit for everything posted. */ readonly asOf?: Date; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "IntercompanyOptions"
+              },
+              {
+                "declaration": "export interface IntercompanyPairRow { /** The first entity id, or `none`; rows are ordered by it. */ readonly entityA: string; /** The second entity id, or `none`. */ readonly entityB: string; /** The first entity's name, or null when it is `none`. */ readonly nameA: string | null; /** The second entity's name, or null when it is `none`. */ readonly nameB: string | null; readonly asset: string; readonly decimals: number; /** Raw amount the first entity paid the second. */ readonly paidAToB: bigint; /** Raw amount the second entity paid the first. */ readonly paidBToA: bigint; /** `paidAToB − paidBToA`; positive means the second entity owes the first. */ readonly net: bigint; /** The entity that owes the net amount, or null when it nets to zero. */ readonly owedBy: string | null; /** * Whether both entities' books state this pair's transfers identically. * False when one leg is missing (its period may still be open) or the two * sides disagree on the amount. */ readonly agreed: boolean; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "IntercompanyPairRow"
+              },
+              {
+                "kind": [
+                  "variable",
+                  "variable"
+                ],
+                "name": "intercompanyPairRowJson",
+                "type": "(r: IntercompanyPairRow) => { entityA: string; entityB: string; nameA: string | null; nameB: string | null; asset: string; paidAToB: string; paidBToA: string; net: string; owedBy: string | null; agreed: boolean; }"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
+                "name": "intercompanyReport",
+                "type": "(options: IntercompanyOptions) => Promise<IntercompanyReport>"
+              },
+              {
+                "declaration": "export interface IntercompanyReport { readonly asOf: Date | null; readonly rows: readonly IntercompanyPairRow[]; /** True when every row agrees; false asks for a person before trusting the net. */ readonly agreed: boolean; }",
+                "kind": [
+                  "interface"
+                ],
+                "name": "IntercompanyReport"
+              },
+              {
+                "kind": [
+                  "variable",
+                  "variable"
+                ],
+                "name": "intercompanyReportJson",
+                "type": "(r: IntercompanyReport) => { asOf: string | null; agreed: boolean; rows: ReturnType<typeof intercompanyPairRowJson>[]; }"
               },
               {
                 "declaration": "export interface InternalTransferLink { readonly id: string; readonly tenantId: string; readonly network: string; readonly txHash: string; readonly movementIds: readonly [string, string]; readonly sameEntity: boolean; readonly createdAt: Date; }",
@@ -3549,6 +3643,14 @@
                 "name": "NewSchedule"
               },
               {
+                "kind": [
+                  "variable",
+                  "variable"
+                ],
+                "name": "NO_ENTITY",
+                "type": "\"none\""
+              },
+              {
                 "declaration": "export interface NormalizeContext { readonly tenantId: string; readonly network: string; readonly source: string; /** The watched account. Effects for any other account are ignored. */ readonly account: string; }",
                 "kind": [
                   "interface"
@@ -4278,6 +4380,13 @@
                 "kind": [
                   "function"
                 ],
+                "name": "scanEntries",
+                "type": "(store: Store, tenantId: string, effectiveBefore?: Date, entityId?: string) => AsyncGenerator<JournalEntry>"
+              },
+              {
+                "kind": [
+                  "function"
+                ],
                 "name": "schedule",
                 "type": "(options: SchedulerOptions) => Promise<ScheduleReport>"
               },
@@ -4748,14 +4857,14 @@
                 "name": "TrialBalanceLine"
               },
               {
-                "declaration": "export interface TrialBalanceOptions { readonly store: Store; readonly tenantId: string; readonly entityId?: string; /** * Balance as of this instant (exclusive upper bound on effectiveAt). * Omit for a balance that includes everything posted so far. */ readonly asOf?: Date; }",
+                "declaration": "export interface TrialBalanceOptions { readonly store: Store; readonly tenantId: string; readonly entityId?: string; /** * Balance as of this instant (exclusive upper bound on effectiveAt). * Omit for a balance that includes everything posted so far. */ readonly asOf?: Date; /** * Remove matching `due_from`/`due_to` amounts between entities of the * tenant (issue #218). Cannot be combined with `entityId`. */ readonly consolidated?: boolean; }",
                 "kind": [
                   "interface"
                 ],
                 "name": "TrialBalanceOptions"
               },
               {
-                "declaration": "export interface TrialBalanceReport { readonly lines: readonly TrialBalanceLine[]; /** * Whether the trial balance balances: per asset, the sum of all net balances * must be zero (every debit has a corresponding credit). `true` = balanced. */ readonly balanced: boolean; /** The asset-level totals used in the balance check. */ readonly assetTotals: readonly { readonly asset: string; readonly net: bigint; }[]; }",
+                "declaration": "export interface TrialBalanceReport { readonly lines: readonly TrialBalanceLine[]; /** * Whether the trial balance balances: per asset, the sum of all net balances * must be zero (every debit has a corresponding credit). `true` = balanced. */ readonly balanced: boolean; /** The asset-level totals used in the balance check. */ readonly assetTotals: readonly { readonly asset: string; readonly net: bigint; }[]; /** Whether matching intercompany amounts were removed (issue #218). */ readonly consolidated: boolean; /** Intercompany amounts removed by consolidation; empty unless `consolidated`. */ readonly eliminations: readonly ConsolidationElimination[]; }",
                 "kind": [
                   "interface"
                 ],

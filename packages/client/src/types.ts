@@ -293,6 +293,7 @@ export interface JournalCsvParams {
 export interface TrialBalanceParams {
   readonly asOf?: string
   readonly entityId?: string
+  readonly consolidated?: 'true' | 'false'
 }
 
 export interface AccountLedgerParams {
@@ -306,6 +307,11 @@ export interface AccountLedgerParams {
 export interface BalanceSheetParams {
   readonly asOf?: string
   readonly entityId?: string
+  readonly consolidated?: 'true' | 'false'
+}
+
+export interface IntercompanyParams {
+  readonly asOf?: string
 }
 
 export interface IncomeStatementParams {
@@ -386,11 +392,38 @@ export interface Round {
   readonly id: string
   readonly state: string
 }
+export interface ConsolidationElimination {
+  readonly account: string
+  readonly asset: string
+  readonly role: 'due_from' | 'due_to'
+  readonly removed: string
+}
 export interface TrialBalanceReport {
   readonly balanced: boolean
+  readonly consolidated?: boolean
+  readonly eliminations?: readonly ConsolidationElimination[]
 }
 export interface BalanceSheetReport {
   readonly balanced: boolean
+  readonly consolidated?: boolean
+  readonly eliminations?: readonly ConsolidationElimination[]
+}
+export interface IntercompanyPairRow {
+  readonly entityA: string
+  readonly entityB: string
+  readonly nameA: string | null
+  readonly nameB: string | null
+  readonly asset: string
+  readonly paidAToB: string
+  readonly paidBToA: string
+  readonly net: string
+  readonly owedBy: string | null
+  readonly agreed: boolean
+}
+export interface IntercompanyReport {
+  readonly asOf: string | null
+  readonly agreed: boolean
+  readonly rows: readonly IntercompanyPairRow[]
 }
 export interface AccountLedgerReport {
   readonly lines: readonly JsonObject[]

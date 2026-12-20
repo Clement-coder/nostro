@@ -58,6 +58,7 @@ import {
   expectationJson,
   scheduleJson,
   explainMovement,
+  eliminationJson,
   getConsumerStatus,
   listEventsOfTypes,
   parseEventTypes,
@@ -1216,7 +1217,19 @@ export function createServer(options: ServerOptions): FastifyInstance {
 
       // ---- Reports (issue #56, #57) ----------------------------------------
 
-      v1.get<{ Querystring: { asOf?: string; entityId?: string } }>(
+      const consolidatedFlag = (q: { consolidated?: string }) =>
+        q.consolidated === 'true' ? { consolidated: true } : {}
+      const consolidatedQuery = {
+        consolidated: { type: 'string', enum: ['true', 'false'], description: 'Eliminate matched due-to/due-from amounts between entities (issue #218).' },
+      } as const
+      /** One refusal for both reports: consolidation covers the whole group, so an entity filter cannot apply (issue #218). */
+      const refuseConsolidatedWithEntity = (q: { consolidated?: string; entityId?: string }) => {
+        if (q.consolidated === 'true' && q.entityId !== undefined) {
+          throw new HttpProblem(400, 'invalid_request', 'consolidated=true reports the whole group and cannot be combined with entityId.')
+        }
+      }
+
+      v1.get<{ Querystring: { asOf?: string; entityId?: string; consolidated?: string } }>(
         '/reports/trial-balance',
         {
           schema: {
@@ -1226,15 +1239,19 @@ export function createServer(options: ServerOptions): FastifyInstance {
               properties: {
                 asOf: { type: 'string', format: 'date-time' },
                 entityId: { type: 'string', minLength: 1, maxLength: 100 },
+                ...consolidatedQuery,
               },
             },
           },
         },
         async ({ tenantId, query: q }) => {
+          refuseConsolidatedWithEntity(q)
           const asOf = q.asOf !== undefined ? new Date(q.asOf) : undefined
-          const report = await trialBalance({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...entityFilter(q) })
+          const report = await trialBalance({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...entityFilter(q), ...consolidatedFlag(q) })
           return {
             balanced: report.balanced,
+            consolidated: report.consolidated,
+            eliminations: report.eliminations.map(eliminationJson),
             assetTotals: report.assetTotals.map((t) => ({ asset: t.asset, net: t.net.toString() })),
             lines: report.lines.map((l) => ({
               account: l.account,
@@ -1299,7 +1316,7 @@ export function createServer(options: ServerOptions): FastifyInstance {
         },
       )
 
-      v1.get<{ Querystring: { asOf?: string; entityId?: string } }>(
+      v1.get<{ Querystring: { asOf?: string; entityId?: string; consolidated?: string } }>(
         '/reports/balance-sheet',
         {
           schema: {
@@ -1309,22 +1326,46 @@ export function createServer(options: ServerOptions): FastifyInstance {
               properties: {
                 asOf: { type: 'string', format: 'date-time' },
                 entityId: { type: 'string', minLength: 1, maxLength: 100 },
+                ...consolidatedQuery,
               },
             },
           },
         },
         async ({ tenantId, query: q }) => {
+          refuseConsolidatedWithEntity(q)
           const asOf = q.asOf !== undefined ? new Date(q.asOf) : undefined
-          const bs = await balanceSheet({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...entityFilter(q) })
+          const bs = await balanceSheet({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}), ...entityFilter(q), ...consolidatedFlag(q) })
           return {
             asOf: bs.asOf?.toISOString() ?? null,
             balanced: bs.balanced,
+            consolidated: bs.consolidated,
+            eliminations: bs.eliminations.map(eliminationJson),
             currentEarnings: bs.currentEarnings.map((e) => ({ asset: e.asset, amount: e.amount.toString() })),
             sections: bs.sections.map((s) => ({
               kind: s.kind,
               accounts: s.accounts.map((a) => ({ account: a.account, asset: a.asset, balance: a.balance.toString() })),
             })),
           }
+        },
+      )
+
+      v1.get<{ Querystring: { asOf?: string } }>(
+        '/reports/intercompany',
+        {
+          schema: {
+            querystring: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                asOf: { type: 'string', format: 'date-time' },
+              },
+            },
+          },
+        },
+        async ({ tenantId, query: q }) => {
+          const asOf = q.asOf !== undefined ? new Date(q.asOf) : undefined
+          const report = await intercompanyReport({ store, tenantId, ...(asOf !== undefined ? { asOf } : {}) })
+          return intercompanyReportJson(report)
         },
       )
 

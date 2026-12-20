@@ -1,8 +1,10 @@
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { MapPriceSource, Money, NATIVE, postManualEntry, reconcile, valueMovements } from '@nostro-labs/nostro'
+import { MapPriceSource, Money, NATIVE, asset, postManualEntry, reconcile, valueMovements } from '@nostro-labs/nostro'
 import { SqliteStore } from '@nostro-labs/store-sqlite'
 import { A, migrated, nostro } from './helpers.js'
+
+const B = `G${'B'.repeat(55)}`
 
 async function reportingBooks() {
   const cwd = await migrated()
@@ -22,6 +24,40 @@ async function reportingBooks() {
     {account:'income:other',role:'uncategorized_income',side:'credit',amount:Money.parse('2',NATIVE)},
   ]})
   await valueMovements({store,tenantId:'default',reportingAsset:NATIVE,priceSource:new MapPriceSource([])})
+  await store.close()
+  return cwd
+}
+
+/**
+ * Books of a tenant whose two entities paid each other: Alpha's wallet paid Beta's 5 units, and
+ * optionally Beta paid the same back on another hash, so the pair nets to zero.
+ */
+async function intercompanyBooks(options: { assignReceiver?: boolean; returned?: boolean; usdc?: boolean; lateReceiver?: boolean } = {}) {
+  const { assignReceiver = true, returned = false, usdc = false, lateReceiver = false } = options
+  const cwd = await migrated()
+  const store = new SqliteStore({ filename: join(cwd, 'nostro.db') })
+  const ISSUER = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN'
+  const amount = usdc ? Money.parse('5', asset('USDC', ISSUER)) : Money.parse('5', NATIVE)
+  await store.transaction(async tx => {
+    await tx.insertEntity({ tenantId: 'default', id: 'alpha', name: 'Alpha' })
+    await tx.insertEntity({ tenantId: 'default', id: 'beta', name: 'Beta' })
+    await tx.assignAccountEntity({ tenantId: 'default', network: 'testnet', account: A, entityId: 'alpha' })
+    if (assignReceiver) await tx.assignAccountEntity({ tenantId: 'default', network: 'testnet', account: B, entityId: 'beta' })
+    const leg = (account: string, counterparty: string, direction: 'debit' | 'credit', externalId: string, hash: string, at = new Date('2026-10-07')) => ({
+      tenantId: 'default', account, network: 'testnet', source: 'fixture', externalId, direction, kind: 'transfer' as const,
+      amount, counterparty, txHash: hash, occurredAt: at, ledger: 3,
+    })
+    const movements = [
+      leg(A, B, 'debit', 'ic-out', 'a'.repeat(64)),
+      leg(B, A, 'credit', 'ic-in', 'a'.repeat(64), lateReceiver ? new Date('2026-10-20') : undefined),
+    ]
+    if (returned) movements.push(
+      leg(B, A, 'debit', 'ic-back-out', 'b'.repeat(64)),
+      leg(A, B, 'credit', 'ic-back-in', 'b'.repeat(64)),
+    )
+    await tx.insertMovements(movements)
+  })
+  await reconcile({ store, tenantId: 'default' })
   await store.close()
   return cwd
 }
@@ -67,6 +103,76 @@ describe('accounting reports through the CLI', () => {
     for (const command of [['unknown'],['ledger'],['ledger','--account','x'],['gains'],['aging','--buckets','oops']]) {
       expect((await nostro(cwd,['report',...command])).code).toBe(2)
     }
+  })
+
+  it('reports intercompany balances, and consolidates them out of the group books', async () => {
+    const cwd = await intercompanyBooks()
+
+    const table = await nostro(cwd, ['report', 'intercompany'])
+    expect(table.code, table.stderr).toBe(0)
+    expect(table.stdout).toContain('Intercompany balances')
+    expect(table.stdout).toContain('alpha')
+    expect(table.stdout).toContain('beta')
+
+    const json = JSON.parse((await nostro(cwd, ['report', 'intercompany', '--json'])).stdout)
+    expect(json).toMatchObject({ asOf: null, agreed: true })
+    expect(json.rows).toEqual([{
+      entityA: 'alpha', entityB: 'beta', nameA: 'Alpha', nameB: 'Beta', asset: 'native',
+      paidAToB: '50000000', paidBToA: '0', net: '50000000', owedBy: 'beta', agreed: true,
+    }])
+
+    const tb = JSON.parse((await nostro(cwd, ['report', 'trial-balance', '--consolidated', '--json'])).stdout)
+    expect(tb).toMatchObject({ balanced: true, consolidated: true })
+    expect(tb.eliminations).toEqual([
+      { account: 'assets:due-from', asset: 'native', role: 'due_from', removed: '50000000' },
+      { account: 'liabilities:due-to', asset: 'native', role: 'due_to', removed: '50000000' },
+    ])
+    expect(tb.lines.find((l: { account: string }) => l.account === 'assets:due-from')).toMatchObject({ netBalance: '0' })
+    expect(tb.lines.find((l: { account: string }) => l.account === 'liabilities:due-to')).toMatchObject({ netBalance: '0' })
+    expect((await nostro(cwd, ['report', 'trial-balance', '--consolidated'])).stdout).toContain('Eliminated intercompany')
+
+    const bs = JSON.parse((await nostro(cwd, ['report', 'balance-sheet', '--consolidated', '--json'])).stdout)
+    expect(bs).toMatchObject({ balanced: true, consolidated: true })
+    expect(bs.eliminations).toHaveLength(2)
+    expect((await nostro(cwd, ['report', 'balance-sheet', '--consolidated'])).stdout).toContain('ELIMINATED INTERCOMPANY')
+
+    for (const kind of ['trial-balance', 'balance-sheet']) {
+      const refused = await nostro(cwd, ['report', kind, '--consolidated', '--entity', 'alpha'])
+      expect(refused.code, refused.stderr).toBe(2)
+    }
+
+    // A pair that paid each other the same amount nets to zero: still listed, owed by nobody.
+    const returnedCwd = await intercompanyBooks({ returned: true })
+    const returned = JSON.parse((await nostro(returnedCwd, ['report', 'intercompany', '--json'])).stdout)
+    expect(returned.rows[0]).toMatchObject({ paidAToB: '50000000', paidBToA: '50000000', net: '0', owedBy: null, agreed: true })
+    expect((await nostro(returnedCwd, ['report', 'intercompany'])).stdout).toContain('—')
+
+    // An unassigned wallet reports as entity none, in a non-native asset.
+    const noneCwd = await intercompanyBooks({ assignReceiver: false, usdc: true })
+    const none = JSON.parse((await nostro(noneCwd, ['report', 'intercompany', '--json'])).stdout)
+    const ISSUER = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN'
+    expect(none.rows[0]).toMatchObject({ entityB: 'none', nameB: null, asset: `USDC:${ISSUER}`, owedBy: 'none' })
+    const noneTable = await nostro(noneCwd, ['report', 'intercompany'])
+    expect(noneTable.stdout).toContain('none')
+    expect(noneTable.stdout).toContain('USDC:')
+
+    // No intercompany transfers at all: the report still succeeds, and --as-of is printed.
+    const plainCwd = await reportingBooks()
+    const empty = await nostro(plainCwd, ['report', 'intercompany'])
+    expect(empty.code, empty.stderr).toBe(0)
+    expect(empty.stdout).toContain('No transfers between entities of this tenant')
+    expect(JSON.parse((await nostro(plainCwd, ['report', 'intercompany', '--json'])).stdout)).toMatchObject({ asOf: null, agreed: true, rows: [] })
+    const asOf = await nostro(plainCwd, ['report', 'intercompany', '--as-of', '2030-01-01'])
+    expect(asOf.code, asOf.stderr).toBe(0)
+    expect(asOf.stdout).toContain('as of 2030-01-01')
+
+    // An as-of date between the two legs leaves one side posted: marked, exit 1.
+    const splitCwd = await intercompanyBooks({ lateReceiver: true })
+    const split = await nostro(splitCwd, ['report', 'intercompany', '--as-of', '2026-10-10'])
+    expect(split.code, split.stderr).toBe(1)
+    expect(split.stdout).toContain('DISAGREEMENT')
+    expect(JSON.parse((await nostro(splitCwd, ['report', 'intercompany', '--as-of', '2026-10-10', '--json'])).stdout).agreed).toBe(false)
+    expect((await nostro(splitCwd, ['report', 'intercompany'])).code).toBe(0)
   })
 
   it('moves an expense account once and retains a balanced ledger', async () => {

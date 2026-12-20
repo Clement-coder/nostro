@@ -7,13 +7,14 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { JournalQuery, Movement, NewJournalEntry, NewJournalLine, NewMovement, Store } from '@nostro-labs/nostro'
-import { agingReport, costBasis, valueMovements, MapPriceSource, NATIVE, cursorAfterLedger, openAccount, reconcile, postManualEntry, Money, NotFoundError, ValidationError, asset, closePeriod, doctor, postMovement, reopenPeriod } from '@nostro-labs/nostro'
+import { agingReport, balanceSheet, costBasis, intercompanyReport, trialBalance, valueMovements, MapPriceSource, NATIVE, cursorAfterLedger, openAccount, reconcile, postManualEntry, Money, NotFoundError, ValidationError, asset, closePeriod, doctor, postMovement, reopenPeriod } from '@nostro-labs/nostro'
 import type { ConformanceOptions } from './contract.js'
 import { assertContractVersion } from './contract.js'
 
 const T = 'tenant-a'
 const T2 = 'tenant-b'
 const ACCOUNT = `G${'A'.repeat(55)}`
+const OTHER_ACCOUNT = `G${'C'.repeat(55)}`
 const USDC = asset('USDC', 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN')
 const usdc = (v: string) => Money.parse(v, USDC)
 const CASH = `assets:stellar:testnet:${ACCOUNT}`
@@ -534,6 +535,68 @@ export function describeJournalConformance(
         constraint('journal_cash_mismatch'),
       )
       expect(await store.listJournalEntries({ tenantId: T, movementId: m.id })).toHaveLength(1)
+    })
+
+    describe('intercompany reports (issue #218)', () => {
+      it('pairs entities from transfer links and eliminates the matched due amounts', async () => {
+        await store.transaction(async (tx) => {
+          await tx.insertEntity({ tenantId: T, id: 'alpha', name: 'Alpha' })
+          await tx.insertEntity({ tenantId: T, id: 'beta', name: 'Beta' })
+          await tx.assignAccountEntity({ tenantId: T, network: 'testnet', account: ACCOUNT, entityId: 'alpha' })
+          await tx.assignAccountEntity({ tenantId: T, network: 'testnet', account: OTHER_ACCOUNT, entityId: 'beta' })
+        })
+        const hash = 'e'.repeat(64)
+        const at = new Date('2026-10-05T12:00:00Z')
+        const { inserted } = await store.transaction((tx) =>
+          tx.insertMovements([
+            {
+              tenantId: T, network: 'testnet', source: 'horizon', externalId: 'ic-out',
+              account: ACCOUNT, direction: 'debit', kind: 'transfer', amount: usdc('10'),
+              counterparty: OTHER_ACCOUNT, txHash: hash, ledger: 2000, occurredAt: at,
+            },
+            {
+              tenantId: T, network: 'testnet', source: 'horizon', externalId: 'ic-in',
+              account: OTHER_ACCOUNT, direction: 'credit', kind: 'transfer', amount: usdc('10'),
+              counterparty: ACCOUNT, txHash: hash, ledger: 2000, occurredAt: at,
+            },
+          ]),
+        )
+        await reconcile({ store, tenantId: T })
+        expect(await store.listInternalTransferLinks({ tenantId: T, txHash: hash })).toHaveLength(1)
+
+        const linesOf = async (movementId: string) =>
+          (await store.listJournalEntries({ tenantId: T, movementId })).flatMap((e) => e.lines)
+        expect((await linesOf(inserted[0]!.id)).map((l) => [l.role, l.side, l.entityId])).toContainEqual(['due_from', 'debit', 'alpha'])
+        expect((await linesOf(inserted[1]!.id)).map((l) => [l.role, l.side, l.entityId])).toContainEqual(['due_to', 'credit', 'beta'])
+
+        const report = await intercompanyReport({ store, tenantId: T })
+        expect(report.agreed).toBe(true)
+        expect(report.rows).toEqual([
+          {
+            entityA: 'alpha', entityB: 'beta', nameA: 'Alpha', nameB: 'Beta',
+            asset: USDC, decimals: 7,
+            paidAToB: usdc('10').raw, paidBToA: 0n, net: usdc('10').raw,
+            owedBy: 'beta', agreed: true,
+          },
+        ])
+
+        const plain = await trialBalance({ store, tenantId: T })
+        const netOf = (r: Awaited<ReturnType<typeof trialBalance>>, account: string) =>
+          r.lines.find((l) => l.account === account && l.asset === USDC)!.netBalance
+        expect(netOf(plain, 'assets:due-from')).toBe(usdc('10').raw)
+        expect(netOf(plain, 'liabilities:due-to')).toBe(-usdc('10').raw)
+
+        const consolidated = await trialBalance({ store, tenantId: T, consolidated: true })
+        expect(consolidated).toMatchObject({ balanced: true, consolidated: true })
+        expect(netOf(consolidated, 'assets:due-from')).toBe(0n)
+        expect(netOf(consolidated, 'liabilities:due-to')).toBe(0n)
+        expect(consolidated.eliminations).toEqual([
+          { account: 'assets:due-from', asset: USDC, role: 'due_from', decimals: 7, removed: usdc('10').raw },
+          { account: 'liabilities:due-to', asset: USDC, role: 'due_to', decimals: 7, removed: usdc('10').raw },
+        ])
+        expect(await balanceSheet({ store, tenantId: T, consolidated: true })).toMatchObject({ balanced: true, consolidated: true })
+        await expect(trialBalance({ store, tenantId: T, consolidated: true, entityId: 'alpha' })).rejects.toBeInstanceOf(ValidationError)
+      })
     })
   })
 }

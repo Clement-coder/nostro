@@ -63,6 +63,40 @@ Dr cash · Cr `in_transit`; the clearing account nets to zero. Both legs are `ig
 `internal transfer between watched accounts`, and `doctor` replays the same entity and transfer
 context so it does not report a stale journal.
 
+### Who owes whom inside the group (issue #218)
+
+Neither due account names the other side, so a group's trial balance shows the same money as both
+an asset and a liability. The pairing is rebuilt when a report runs — no new column, no migration,
+so books written before this existed still report — from the stored internal transfer link plus each
+leg's entity stamp:
+
+```sh
+nostro report intercompany [--as-of <date>]
+```
+
+One row per pair of entities and per asset states what the first paid the second, what came back,
+the net, and who owes it; a pair that nets to zero is still listed. Entity `none` is a normal row and
+holds wallets that were never assigned an entity. For each pair the two sides must agree; when one
+leg is missing (its period was closed, so it posts later) or states a different amount, the row is
+marked, the report says so, and the command exits 1 rather than trusting a one-sided figure. An
+`--as-of` date between the two legs is exactly this case: the earlier leg reports alone until the
+later one posts. From code, the same report is `intercompanyReport({ store, tenantId, asOf? })`.
+
+The group view removes what the entities owe each other:
+
+```sh
+nostro report trial-balance --consolidated
+nostro report balance-sheet --consolidated
+```
+
+Matched `due_from` and `due_to` amounts are removed from both sides, what was removed is printed
+per account and asset, and anything unmatched stays visible, so the consolidated sheet balances.
+Consolidation reports the whole group by definition: combining it with an entity filter is a usage
+error. Over HTTP, `GET /v1/reports/intercompany` returns the pair rows (`agreed` false flags a
+disagreement), and `?consolidated=true` on the trial-balance and balance-sheet routes eliminates
+the matched amounts; amounts in both are decimal strings.
+
+
 ## Examples
 
 | What happened | Entry |

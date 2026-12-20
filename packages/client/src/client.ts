@@ -42,6 +42,8 @@ import type {
   GetExpectationByReferenceParams,
   IncomeStatementParams,
   IncomeStatementReport,
+  IntercompanyParams,
+  IntercompanyReport,
   JournalCsvParams,
   JsonObject,
   ListAuditParams,
@@ -144,6 +146,7 @@ export interface NostroClient {
   trialBalance(params?: TrialBalanceParams): Promise<TrialBalanceReport>
   accountLedger(params: AccountLedgerParams): Promise<AccountLedgerReport>
   balanceSheet(params?: BalanceSheetParams): Promise<BalanceSheetReport>
+  intercompanyReport(params?: IntercompanyParams): Promise<IntercompanyReport>
   incomeStatement(params?: IncomeStatementParams): Promise<IncomeStatementReport>
   moveAccount(body: MoveAccountBody): Promise<MoveAccountResult>
   listEntities(): Promise<readonly EntityRecord[]>
@@ -447,6 +450,10 @@ class Client implements NostroClient {
 
   balanceSheet(params: BalanceSheetParams = {}): Promise<BalanceSheetReport> {
     return this.request({ method: 'GET', path: '/v1/reports/balance-sheet', query: { ...params } })
+  }
+
+  intercompanyReport(params: IntercompanyParams = {}): Promise<IntercompanyReport> {
+    return this.request({ method: 'GET', path: '/v1/reports/intercompany', query: { ...params } })
   }
 
   incomeStatement(params: IncomeStatementParams = {}): Promise<IncomeStatementReport> {
